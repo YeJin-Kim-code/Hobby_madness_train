@@ -6,10 +6,10 @@ import api from "./client";
 
 export interface CommentUser {
   id: number;
-  email: string;
-  nickname: string;
+  nickname?: string;
+  name?: string;
+  email?: string;
 }
-
 // ========================================
 // 댓글
 // ========================================
