@@ -45,18 +45,18 @@ app.use(express.json());
 // ========================================
 // Routes
 // ========================================
-
-app.use("/auth", authRouter);
+// 모든 API 경로를 /api 접두사로 통일
+app.use("/api/auth", authRouter);
 
 app.use("/api/hobbies", hobbyRoutes);
 app.use("/api/hobby-records", hobbyRecordRoutes);
 app.use("/api/stamps", stampRoutes);
 
-app.use("/posts", postRoutes);
-app.use(commentRoutes);
+app.use("/api/posts", postRoutes);
+app.use("/api", commentRoutes);
 
-app.use("/dashboard", dashboardRoutes);
-app.use("/mypage", mypageRoutes);
-app.use("/ai", aiRouter);
+app.use("/api/dashboard", dashboardRoutes);
+app.use("/api/mypage", mypageRoutes);
+app.use("/api/ai", aiRouter);
 
 export default app;
