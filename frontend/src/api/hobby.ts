@@ -40,7 +40,7 @@ export const getHobbies =
   async (): Promise<Hobby[]> => {
     const response =
       await api.get<HobbyListResponse>(
-        "/api/hobbies",
+        "/hobbies",
       );
 
     return response.data.data;
@@ -56,7 +56,7 @@ export const pinHobby = async (
 ) => {
   const response =
     await api.post<HobbyActionResponse>(
-      `/api/hobbies/${hobbyId}/pin`,
+      `/hobbies/${hobbyId}/pin`,
     );
 
   return response.data.data;
@@ -72,7 +72,7 @@ export const unpinHobby = async (
 ) => {
   const response =
     await api.delete<HobbyActionResponse>(
-      `/api/hobbies/${hobbyId}/pin`,
+      `/hobbies/${hobbyId}/pin`,
     );
 
   return response.data.data;

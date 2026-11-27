@@ -80,7 +80,7 @@ export const getRecords = async (): Promise<
 > => {
   const response =
     await api.get<RecordListResponse>(
-      "/api/hobby-records",
+      "/hobby-records",
     );
 
   return response.data.data;
@@ -96,7 +96,7 @@ export const getRecordsByHobby = async (
 ): Promise<HobbyRecord[]> => {
   const response =
     await api.get<RecordListResponse>(
-      `/api/hobby-records/hobby/${hobbyId}`,
+      `/hobby-records/hobby/${hobbyId}`,
     );
 
   return response.data.data;
@@ -112,7 +112,7 @@ export const getRecordById = async (
 ): Promise<HobbyRecord> => {
   const response =
     await api.get<RecordResponse>(
-      `/api/hobby-records/${recordId}`,
+      `/hobby-records/${recordId}`,
     );
 
   return response.data.data;
@@ -128,7 +128,7 @@ export const createRecord = async (
 ): Promise<HobbyRecord> => {
   const response =
     await api.post<RecordResponse>(
-      "/api/hobby-records",
+      "/hobby-records",
       data,
     );
 
@@ -146,7 +146,7 @@ export const updateRecord = async (
 ): Promise<HobbyRecord> => {
   const response =
     await api.patch<RecordResponse>(
-      `/api/hobby-records/${recordId}`,
+      `/hobby-records/${recordId}`,
       data,
     );
 
@@ -163,7 +163,7 @@ export const deleteRecord = async (
 ): Promise<number> => {
   const response =
     await api.delete<DeleteRecordResponse>(
-      `/api/hobby-records/${recordId}`,
+      `/hobby-records/${recordId}`,
     );
 
   return response.data.data.id;

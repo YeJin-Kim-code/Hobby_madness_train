@@ -80,14 +80,14 @@ interface StampSummaryResponse {
 /*
  * 내 스탬프 목록 조회
  *
- * GET /api/stamps
+ * GET /stamps
  */
 export const getStamps = async (): Promise<
   Stamp[]
 > => {
   const response =
     await api.get<StampListResponse>(
-      "/api/stamps",
+      "/stamps",
     );
 
   return response.data.data;
@@ -96,13 +96,13 @@ export const getStamps = async (): Promise<
 /*
  * 내 스탬프 요약 조회
  *
- * GET /api/stamps/summary
+ * GET /stamps/summary
  */
 export const getStampSummary =
   async (): Promise<StampSummary> => {
     const response =
       await api.get<StampSummaryResponse>(
-        "/api/stamps/summary",
+        "/stamps/summary",
       );
 
     return response.data.data;
