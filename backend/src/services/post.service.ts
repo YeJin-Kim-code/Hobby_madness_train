@@ -10,6 +10,21 @@ const hobbyRepository = AppDataSource.getRepository(Hobby);
 const commentRepository = AppDataSource.getRepository(Comment);
 
 // ========================================
+// 게시글 응답 데이터 변환
+// ========================================
+// 사용자 정보 중 id와 nickname만 반환한다.
+// 이메일, 비밀번호 해시 등 민감정보 노출 방지
+const toPostResponse = (post: Post) => {
+  return {
+    ...post,
+    user: {
+      id: post.user.id,
+      nickname: post.user.nickname,
+    },
+  };
+};
+
+// ========================================
 // 게시글 목록 조회
 // ========================================
 export const getPosts = async () => {
@@ -42,7 +57,7 @@ export const getPosts = async () => {
       });
 
       return {
-        ...post,
+        ...toPostResponse(post),
         commentCount,
       };
     }),
@@ -79,7 +94,7 @@ export const getPost = async (postId: number) => {
   });
 
   return {
-    ...post,
+    ...toPostResponse(post),
     commentCount,
   };
 };
@@ -117,7 +132,9 @@ export const createPost = async (
     aiSummary: null,
   });
 
-  return await postRepository.save(post);
+  const savedPost = await postRepository.save(post);
+
+  return toPostResponse(savedPost);
 };
 
 // ========================================
@@ -143,6 +160,7 @@ export const updatePost = async (
     throw new Error("POST_NOT_FOUND");
   }
 
+  // 게시글 작성자만 수정 가능
   if (post.user.id !== userId) {
     throw new Error("FORBIDDEN");
   }
@@ -162,16 +180,15 @@ export const updatePost = async (
   // 게시글 내용이 수정되면 기존 AI 요약은 무효화
   post.aiSummary = null;
 
-  return await postRepository.save(post);
+  const savedPost = await postRepository.save(post);
+
+  return toPostResponse(savedPost);
 };
 
 // ========================================
 // 게시글 삭제
 // ========================================
-export const deletePost = async (
-  userId: number,
-  postId: number,
-) => {
+export const deletePost = async (userId: number, postId: number) => {
   const post = await postRepository.findOne({
     where: { id: postId },
 
@@ -184,6 +201,7 @@ export const deletePost = async (
     throw new Error("POST_NOT_FOUND");
   }
 
+  // 게시글 작성자만 삭제 가능
   if (post.user.id !== userId) {
     throw new Error("FORBIDDEN");
   }
