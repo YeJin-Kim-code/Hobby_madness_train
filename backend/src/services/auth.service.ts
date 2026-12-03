@@ -1,9 +1,9 @@
-import bcrypt from 'bcrypt';
-import jwt from 'jsonwebtoken';
-import { AppDataSource } from '../config/data-source';
-import { User } from '../entities/user.entity';
-import { SignupDto } from '../dto/signup.dto';
-import { LoginDto } from '../dto/login.dto';
+import bcrypt from "bcrypt";
+import jwt from "jsonwebtoken";
+import { AppDataSource } from "../config/data-source";
+import { User } from "../entities/user.entity";
+import { SignupDto } from "../dto/signup.dto";
+import { LoginDto } from "../dto/login.dto";
 
 export class AuthService {
   private userRepository = AppDataSource.getRepository(User);
@@ -16,7 +16,7 @@ export class AuthService {
     });
 
     if (existingUser) {
-      throw new Error('이미 사용 중인 이메일입니다.');
+      throw new Error("이미 사용 중인 이메일입니다.");
     }
 
     const hashedPassword = await bcrypt.hash(password, 10);
@@ -42,22 +42,28 @@ export class AuthService {
 
     const user = await this.userRepository.findOne({
       where: { email },
+      select: {
+        id: true,
+        email: true,
+        password: true,
+        nickname: true,
+      },
     });
 
     if (!user) {
-      throw new Error('이메일 또는 비밀번호가 올바르지 않습니다.');
+      throw new Error("이메일 또는 비밀번호가 올바르지 않습니다.");
     }
 
     const isPasswordValid = await bcrypt.compare(password, user.password);
 
     if (!isPasswordValid) {
-      throw new Error('이메일 또는 비밀번호가 올바르지 않습니다.');
+      throw new Error("이메일 또는 비밀번호가 올바르지 않습니다.");
     }
 
     const jwtSecret = process.env.JWT_SECRET;
 
     if (!jwtSecret) {
-      throw new Error('JWT_SECRET이 설정되지 않았습니다.');
+      throw new Error("JWT_SECRET이 설정되지 않았습니다.");
     }
 
     const accessToken = jwt.sign(
@@ -67,8 +73,8 @@ export class AuthService {
       },
       jwtSecret,
       {
-        expiresIn: '1h',
-      }
+        expiresIn: "1h",
+      },
     );
 
     return {

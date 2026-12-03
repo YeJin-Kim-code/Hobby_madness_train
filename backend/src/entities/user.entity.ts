@@ -3,9 +3,9 @@ import {
   PrimaryGeneratedColumn,
   Column,
   CreateDateColumn,
-} from 'typeorm';
+} from "typeorm";
 
-@Entity('users')
+@Entity("users")
 export class User {
   @PrimaryGeneratedColumn()
   id!: number;
@@ -15,7 +15,9 @@ export class User {
   })
   email!: string;
 
-  @Column()
+  @Column({
+    select: false,
+  })
   password!: string;
 
   @Column({
@@ -24,7 +26,7 @@ export class User {
   nickname!: string;
 
   @CreateDateColumn({
-    name: 'created_at',
+    name: "created_at",
   })
   createdAt!: Date;
 }

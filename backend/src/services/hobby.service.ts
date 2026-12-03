@@ -12,6 +12,29 @@ export class HobbyService {
   private userHobbyRepository = AppDataSource.getRepository(UserHobby);
 
   /*
+   * 관심 취미 API 응답 데이터 변환
+   *
+   * Entity 전체를 반환하지 않고
+   * 클라이언트에 필요한 필드만 반환한다.
+   *
+   * User 객체 및 비밀번호 해시 노출 방지
+   */
+  private toUserHobbyResponse(userHobby: UserHobby) {
+    return {
+      id: userHobby.id,
+
+      hobby: {
+        id: userHobby.hobby.id,
+        name: userHobby.hobby.name,
+        description: userHobby.hobby.description,
+      },
+
+      isPinned: userHobby.isPinned,
+      createdAt: userHobby.createdAt,
+    };
+  }
+
+  /*
    * 전체 취미 목록 + 현재 사용자의 선택 여부 조회
    */
   async getHobbies(userId: number) {
@@ -111,7 +134,11 @@ export class HobbyService {
     if (existingUserHobby) {
       existingUserHobby.isPinned = true;
 
-      return await this.userHobbyRepository.save(existingUserHobby);
+      const savedUserHobby =
+        await this.userHobbyRepository.save(existingUserHobby);
+
+      // 민감정보가 제외된 응답 객체 반환
+      return this.toUserHobbyResponse(savedUserHobby);
     }
 
     /*
@@ -123,7 +150,10 @@ export class HobbyService {
       isPinned: true,
     });
 
-    return await this.userHobbyRepository.save(userHobby);
+    const savedUserHobby = await this.userHobbyRepository.save(userHobby);
+
+    // 민감정보가 제외된 응답 객체 반환
+    return this.toUserHobbyResponse(savedUserHobby);
   }
 
   /*
@@ -156,6 +186,9 @@ export class HobbyService {
      */
     userHobby.isPinned = false;
 
-    return await this.userHobbyRepository.save(userHobby);
+    const savedUserHobby = await this.userHobbyRepository.save(userHobby);
+
+    // 민감정보가 제외된 응답 객체 반환
+    return this.toUserHobbyResponse(savedUserHobby);
   }
 }
