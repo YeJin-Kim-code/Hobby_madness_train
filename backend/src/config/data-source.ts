@@ -23,7 +23,7 @@ export const AppDataSource = new DataSource({
   database: DB_DATABASE,
 
   synchronize: true,
-  logging: true,
+  logging: false,
 
   entities: [__dirname + "/../entities/*.{js,ts}"],
 });
