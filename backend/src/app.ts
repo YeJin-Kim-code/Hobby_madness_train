@@ -11,6 +11,9 @@ import dashboardRoutes from "./routes/dashboard.routes";
 import mypageRoutes from "./routes/mypage.routes";
 import aiRouter from "./routes/ai.router";
 
+import { notFoundHandler } from "./middlewares/not-found.middleware";
+import { errorHandler } from "./middlewares/error.middleware";
+
 const app = express();
 
 // ========================================
@@ -64,5 +67,16 @@ app.use("/api", commentRoutes);
 app.use("/api/dashboard", dashboardRoutes);
 app.use("/api/mypage", mypageRoutes);
 app.use("/api/ai", aiRouter);
+
+// ========================================
+// 404 및 전역 오류 처리
+// ========================================
+
+// 등록되지 않은 API 요청 처리
+app.use(notFoundHandler);
+
+// 전역 오류 처리 미들웨어
+// 반드시 모든 라우터와 일반 미들웨어 뒤에 등록
+app.use(errorHandler);
 
 export default app;
