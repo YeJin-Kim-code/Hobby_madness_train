@@ -1,3 +1,6 @@
+import { AppError } from "../errors/AppError";
+import { ErrorCode } from "../errors/ErrorCode";
+
 import { AppDataSource } from '../config/data-source';
 import { HobbyRecord } from '../entities/hobby-record.entity';
 import { User } from '../entities/user.entity';
@@ -21,7 +24,7 @@ export class HobbyRecordService {
     });
 
     if (!user) {
-      throw new Error('존재하지 않는 사용자입니다.');
+      throw new AppError(404, ErrorCode.USER_NOT_FOUND, "존재하지 않는 사용자입니다.");
     }
 
     const hobby = await this.hobbyRepository.findOne({
@@ -29,7 +32,7 @@ export class HobbyRecordService {
     });
 
     if (!hobby) {
-      throw new Error('존재하지 않는 취미입니다.');
+      throw new AppError(404, ErrorCode.HOBBY_NOT_FOUND, "존재하지 않는 취미입니다.");
     }
 
     const hobbyRecord = this.hobbyRecordRepository.create({
@@ -146,7 +149,7 @@ export class HobbyRecordService {
     });
 
     if (!record) {
-      throw new Error('기록을 찾을 수 없습니다.');
+      throw new AppError(404, ErrorCode.HOBBY_RECORD_NOT_FOUND, "기록을 찾을 수 없습니다.");
     }
 
     return {
@@ -180,11 +183,11 @@ export class HobbyRecordService {
     });
 
     if (!record) {
-      throw new Error('기록을 찾을 수 없습니다.');
+      throw new AppError(404, ErrorCode.HOBBY_RECORD_NOT_FOUND, "기록을 찾을 수 없습니다.");
     }
 
     if (record.user.id !== userId) {
-      throw new Error('수정 권한이 없습니다.');
+      throw new AppError(403, ErrorCode.FORBIDDEN, "수정 권한이 없습니다.");
     }
 
     record.title = updateHobbyRecordDto.title ?? record.title;
@@ -222,11 +225,11 @@ export class HobbyRecordService {
     });
 
     if (!record) {
-      throw new Error('기록을 찾을 수 없습니다.');
+      throw new AppError(404, ErrorCode.HOBBY_RECORD_NOT_FOUND, "기록을 찾을 수 없습니다.");
     }
 
     if (record.user.id !== userId) {
-      throw new Error('삭제 권한이 없습니다.');
+      throw new AppError(403, ErrorCode.FORBIDDEN, "삭제 권한이 없습니다.");
     }
 
     await this.hobbyRecordRepository.remove(record);

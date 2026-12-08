@@ -1,22 +1,30 @@
-import { Request, Response } from "express";
+import { AppError } from "../errors/AppError";
+import { ErrorCode } from "../errors/ErrorCode";
+import type { AuthRequest } from "../middlewares/auth.middleware";
+
+import type { Request, Response, NextFunction } from "express";
 import * as commentService from "../services/comment.service";
 
 
 // 댓글 작성
 export const createComment = async (
   req: Request,
-  res: Response
+  res: Response, next: NextFunction
 ) => {
   try {
-    const userId = (req as any).user.userId;
+    const user = (req as AuthRequest).user;
+
+    if (!user) {
+      throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
+    }
+
+    const userId = user.userId;
     const postId = Number(req.params.postId);
 
     const { content } = req.body;
 
     if (!content) {
-      return res.status(400).json({
-        message: "댓글 내용을 입력해주세요.",
-      });
+      throw new AppError(400, ErrorCode.BAD_REQUEST, "댓글 내용을 입력해주세요.");
     }
 
     const comment = await commentService.createComment(
@@ -30,25 +38,7 @@ export const createComment = async (
       data: comment,
     });
   } catch (error) {
-    console.error(error);
-
-    if (error instanceof Error) {
-      if (error.message === "USER_NOT_FOUND") {
-        return res.status(404).json({
-          message: "사용자를 찾을 수 없습니다.",
-        });
-      }
-
-      if (error.message === "POST_NOT_FOUND") {
-        return res.status(404).json({
-          message: "게시글을 찾을 수 없습니다.",
-        });
-      }
-    }
-
-    return res.status(500).json({
-      message: "댓글 작성 실패",
-    });
+    next(error);
   }
 };
 
@@ -56,7 +46,7 @@ export const createComment = async (
 // 댓글 조회
 export const getComments = async (
   req: Request,
-  res: Response
+  res: Response, next: NextFunction
 ) => {
   try {
     const postId = Number(req.params.postId);
@@ -68,19 +58,7 @@ export const getComments = async (
       data: comments,
     });
   } catch (error) {
-    console.error(error);
-
-    if (error instanceof Error) {
-      if (error.message === "POST_NOT_FOUND") {
-        return res.status(404).json({
-          message: "게시글을 찾을 수 없습니다.",
-        });
-      }
-    }
-
-    return res.status(500).json({
-      message: "댓글 조회 실패",
-    });
+    next(error);
   }
 };
 
@@ -88,18 +66,22 @@ export const getComments = async (
 // 댓글 수정
 export const updateComment = async (
   req: Request,
-  res: Response
+  res: Response, next: NextFunction
 ) => {
   try {
-    const userId = (req as any).user.userId;
+    const user = (req as AuthRequest).user;
+
+    if (!user) {
+      throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
+    }
+
+    const userId = user.userId;
     const commentId = Number(req.params.id);
 
     const { content } = req.body;
 
     if (!content) {
-      return res.status(400).json({
-        message: "댓글 내용을 입력해주세요.",
-      });
+      throw new AppError(400, ErrorCode.BAD_REQUEST, "댓글 내용을 입력해주세요.");
     }
 
     const comment = await commentService.updateComment(
@@ -113,25 +95,7 @@ export const updateComment = async (
       data: comment,
     });
   } catch (error) {
-    console.error(error);
-
-    if (error instanceof Error) {
-      if (error.message === "COMMENT_NOT_FOUND") {
-        return res.status(404).json({
-          message: "댓글을 찾을 수 없습니다.",
-        });
-      }
-
-      if (error.message === "FORBIDDEN") {
-        return res.status(403).json({
-          message: "댓글 수정 권한이 없습니다.",
-        });
-      }
-    }
-
-    return res.status(500).json({
-      message: "댓글 수정 실패",
-    });
+    next(error);
   }
 };
 
@@ -139,10 +103,16 @@ export const updateComment = async (
 // 댓글 삭제
 export const deleteComment = async (
   req: Request,
-  res: Response
+  res: Response, next: NextFunction
 ) => {
   try {
-    const userId = (req as any).user.userId;
+    const user = (req as AuthRequest).user;
+
+    if (!user) {
+      throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
+    }
+
+    const userId = user.userId;
     const commentId = Number(req.params.id);
 
     await commentService.deleteComment(
@@ -154,24 +124,6 @@ export const deleteComment = async (
       message: "댓글 삭제 성공",
     });
   } catch (error) {
-    console.error(error);
-
-    if (error instanceof Error) {
-      if (error.message === "COMMENT_NOT_FOUND") {
-        return res.status(404).json({
-          message: "댓글을 찾을 수 없습니다.",
-        });
-      }
-
-      if (error.message === "FORBIDDEN") {
-        return res.status(403).json({
-          message: "댓글 삭제 권한이 없습니다.",
-        });
-      }
-    }
-
-    return res.status(500).json({
-      message: "댓글 삭제 실패",
-    });
+    next(error);
   }
 };

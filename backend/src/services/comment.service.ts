@@ -1,3 +1,6 @@
+import { AppError } from "../errors/AppError";
+import { ErrorCode } from "../errors/ErrorCode";
+
 import { AppDataSource } from "../config/data-source";
 import { Comment } from "../entities/comment.entity";
 import { User } from "../entities/user.entity";
@@ -35,7 +38,7 @@ export const createComment = async (
   });
 
   if (!user) {
-    throw new Error("USER_NOT_FOUND");
+    throw new AppError(404, ErrorCode.USER_NOT_FOUND, "사용자를 찾을 수 없습니다.");
   }
 
   const post = await postRepository.findOne({
@@ -43,7 +46,7 @@ export const createComment = async (
   });
 
   if (!post) {
-    throw new Error("POST_NOT_FOUND");
+    throw new AppError(404, ErrorCode.POST_NOT_FOUND, "게시글을 찾을 수 없습니다.");
   }
 
   const comment = commentRepository.create({
@@ -66,7 +69,7 @@ export const getComments = async (postId: number) => {
   });
 
   if (!post) {
-    throw new Error("POST_NOT_FOUND");
+    throw new AppError(404, ErrorCode.POST_NOT_FOUND, "게시글을 찾을 수 없습니다.");
   }
 
   const comments = await commentRepository.find({
@@ -107,12 +110,12 @@ export const updateComment = async (
   });
 
   if (!comment) {
-    throw new Error("COMMENT_NOT_FOUND");
+    throw new AppError(404, ErrorCode.COMMENT_NOT_FOUND, "댓글을 찾을 수 없습니다.");
   }
 
   // 댓글 작성자만 수정 가능
   if (comment.user.id !== userId) {
-    throw new Error("FORBIDDEN");
+    throw new AppError(403, ErrorCode.FORBIDDEN, "해당 작업에 대한 권한이 없습니다.");
   }
 
   comment.content = content;
@@ -137,12 +140,12 @@ export const deleteComment = async (userId: number, commentId: number) => {
   });
 
   if (!comment) {
-    throw new Error("COMMENT_NOT_FOUND");
+    throw new AppError(404, ErrorCode.COMMENT_NOT_FOUND, "댓글을 찾을 수 없습니다.");
   }
 
   // 댓글 작성자만 삭제 가능
   if (comment.user.id !== userId) {
-    throw new Error("FORBIDDEN");
+    throw new AppError(403, ErrorCode.FORBIDDEN, "해당 작업에 대한 권한이 없습니다.");
   }
 
   await commentRepository.remove(comment);

@@ -1,4 +1,7 @@
-import { Response } from "express";
+import { AppError } from "../errors/AppError";
+import { ErrorCode } from "../errors/ErrorCode";
+
+import type { Response, NextFunction } from "express";
 
 import { AuthRequest } from "../middlewares/auth.middleware";
 
@@ -8,14 +11,12 @@ import * as aiService from "../services/ai.service";
 // 게시글 AI 요약
 // ========================================
 
-export const summarizePost = async (req: AuthRequest, res: Response) => {
+export const summarizePost = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const postId = Number(req.params.postId);
 
     if (Number.isNaN(postId)) {
-      return res.status(400).json({
-        message: "올바른 게시글 ID를 입력해주세요.",
-      });
+      throw new AppError(400, ErrorCode.INVALID_ID, "올바른 게시글 ID를 입력해주세요.");
     }
 
     const summary = await aiService.summarizePost(postId);
@@ -28,25 +29,7 @@ export const summarizePost = async (req: AuthRequest, res: Response) => {
       },
     });
   } catch (error) {
-    console.error(error);
-
-    if (error instanceof Error) {
-      if (error.message === "POST_NOT_FOUND") {
-        return res.status(404).json({
-          message: "게시글을 찾을 수 없습니다.",
-        });
-      }
-
-      if (error.message === "AI_SUMMARY_FAILED") {
-        return res.status(500).json({
-          message: "AI 요약 생성에 실패했습니다.",
-        });
-      }
-    }
-
-    return res.status(500).json({
-      message: "AI 게시글 요약 중 오류가 발생했습니다.",
-    });
+    next(normalizeAiError(error));
   }
 };
 
@@ -54,12 +37,10 @@ export const summarizePost = async (req: AuthRequest, res: Response) => {
 // 취미 유형 AI 분석
 // ========================================
 
-export const analyzeHobbyType = async (req: AuthRequest, res: Response) => {
+export const analyzeHobbyType = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     if (!req.user) {
-      return res.status(401).json({
-        message: "인증 정보가 없습니다.",
-      });
+      throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
     }
 
     const userId = req.user.userId;
@@ -72,27 +53,60 @@ export const analyzeHobbyType = async (req: AuthRequest, res: Response) => {
       data: result,
     });
   } catch (error) {
-    console.error(error);
-
-    if (error instanceof Error) {
-      if (error.message === "HOBBY_RECORD_NOT_FOUND") {
-        return res.status(404).json({
-          message: "분석할 취미 기록이 없습니다.",
-        });
-      }
-
-      if (
-        error.message === "AI_ANALYSIS_FAILED" ||
-        error.message === "AI_RESPONSE_FORMAT_INVALID"
-      ) {
-        return res.status(500).json({
-          message: "AI 취미 분석에 실패했습니다.",
-        });
-      }
-    }
-
-    return res.status(500).json({
-      message: "AI 취미 분석 중 오류가 발생했습니다.",
-    });
+    next(normalizeAiError(error));
   }
 };
+
+
+/*
+ * Temporary compatibility adapter for legacy AI Service errors.
+ */
+function normalizeAiError(error: unknown): unknown {
+  if (error instanceof AppError) {
+    return error;
+  }
+
+  if (!(error instanceof Error)) {
+    return error;
+  }
+
+  switch (error.message) {
+    case "POST_NOT_FOUND":
+      return new AppError(
+        404,
+        ErrorCode.POST_NOT_FOUND,
+        "게시글을 찾을 수 없습니다.",
+      );
+
+    case "HOBBY_RECORD_NOT_FOUND":
+      return new AppError(
+        404,
+        ErrorCode.HOBBY_RECORD_NOT_FOUND,
+        "분석할 취미 기록이 없습니다.",
+      );
+
+    case "AI_SUMMARY_FAILED":
+      return new AppError(
+        502,
+        ErrorCode.AI_SUMMARY_FAILED,
+        "AI 요약 생성에 실패했습니다.",
+      );
+
+    case "AI_ANALYSIS_FAILED":
+      return new AppError(
+        502,
+        ErrorCode.AI_ANALYSIS_FAILED,
+        "AI 취미 분석에 실패했습니다.",
+      );
+
+    case "AI_RESPONSE_FORMAT_INVALID":
+      return new AppError(
+        502,
+        ErrorCode.AI_RESPONSE_FORMAT_INVALID,
+        "AI 응답 형식이 올바르지 않습니다.",
+      );
+
+    default:
+      return error;
+  }
+}

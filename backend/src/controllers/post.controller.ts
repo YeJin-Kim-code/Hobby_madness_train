@@ -1,4 +1,8 @@
-import { Request, Response } from "express";
+import { AppError } from "../errors/AppError";
+import { ErrorCode } from "../errors/ErrorCode";
+import type { AuthRequest } from "../middlewares/auth.middleware";
+
+import type { Request, Response, NextFunction } from "express";
 import * as postService from "../services/post.service";
 
 // ========================================
@@ -6,7 +10,7 @@ import * as postService from "../services/post.service";
 // ========================================
 export const getPosts = async (
   req: Request,
-  res: Response,
+  res: Response, next: NextFunction,
 ) => {
   try {
     const posts = await postService.getPosts();
@@ -16,11 +20,7 @@ export const getPosts = async (
       data: posts,
     });
   } catch (error) {
-    console.error(error);
-
-    return res.status(500).json({
-      message: "게시글 목록 조회 실패",
-    });
+    next(error);
   }
 };
 
@@ -29,15 +29,13 @@ export const getPosts = async (
 // ========================================
 export const getPost = async (
   req: Request,
-  res: Response,
+  res: Response, next: NextFunction,
 ) => {
   try {
     const postId = Number(req.params.id);
 
     if (Number.isNaN(postId)) {
-      return res.status(400).json({
-        message: "잘못된 게시글 ID입니다.",
-      });
+      throw new AppError(400, ErrorCode.BAD_REQUEST, "잘못된 게시글 ID입니다.");
     }
 
     const post = await postService.getPost(postId);
@@ -47,32 +45,23 @@ export const getPost = async (
       data: post,
     });
   } catch (error) {
-    console.error(error);
-
-    if (
-      error instanceof Error &&
-      error.message === "POST_NOT_FOUND"
-    ) {
-      return res.status(404).json({
-        message: "게시글을 찾을 수 없습니다.",
-      });
-    }
-
-    return res.status(500).json({
-      message: "게시글 조회 실패",
-    });
+    next(error);
   }
 };
 
-export const createPost = async (req: Request, res: Response) => {
+export const createPost = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const userId = (req as any).user.userId;
+    const user = (req as AuthRequest).user;
+
+    if (!user) {
+      throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
+    }
+
+    const userId = user.userId;
     const { hobbyId, title, content } = req.body;
 
     if (!hobbyId || !title || !content) {
-      return res.status(400).json({
-        message: "취미, 제목, 내용을 모두 입력해주세요.",
-      });
+      throw new AppError(400, ErrorCode.BAD_REQUEST, "취미, 제목, 내용을 모두 입력해주세요.");
     }
 
     const post = await postService.createPost(
@@ -87,39 +76,25 @@ export const createPost = async (req: Request, res: Response) => {
       data: post,
     });
   } catch (error) {
-    console.error(error);
-
-    if (error instanceof Error) {
-      if (error.message === "USER_NOT_FOUND") {
-        return res.status(404).json({
-          message: "사용자를 찾을 수 없습니다.",
-        });
-      }
-
-      if (error.message === "HOBBY_NOT_FOUND") {
-        return res.status(404).json({
-          message: "취미를 찾을 수 없습니다.",
-        });
-      }
-    }
-
-    return res.status(500).json({
-      message: "게시글 작성 실패",
-    });
+    next(error);
   }
 };
 
-export const updatePost = async (req: Request, res: Response) => {
+export const updatePost = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const userId = (req as any).user.userId;
+    const user = (req as AuthRequest).user;
+
+    if (!user) {
+      throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
+    }
+
+    const userId = user.userId;
     const postId = Number(req.params.id);
 
     const { hobbyId, title, content } = req.body;
 
     if (!hobbyId || !title || !content) {
-      return res.status(400).json({
-        message: "취미, 제목, 내용을 모두 입력해주세요.",
-      });
+      throw new AppError(400, ErrorCode.BAD_REQUEST, "취미, 제목, 내용을 모두 입력해주세요.");
     }
 
     const post = await postService.updatePost(
@@ -135,37 +110,19 @@ export const updatePost = async (req: Request, res: Response) => {
       data: post,
     });
   } catch (error) {
-    console.error(error);
-
-    if (error instanceof Error) {
-      if (error.message === "POST_NOT_FOUND") {
-        return res.status(404).json({
-          message: "게시글을 찾을 수 없습니다.",
-        });
-      }
-
-      if (error.message === "FORBIDDEN") {
-        return res.status(403).json({
-          message: "게시글 수정 권한이 없습니다.",
-        });
-      }
-
-      if (error.message === "HOBBY_NOT_FOUND") {
-        return res.status(404).json({
-          message: "취미를 찾을 수 없습니다.",
-        });
-      }
-    }
-
-    return res.status(500).json({
-      message: "게시글 수정 실패",
-    });
+    next(error);
   }
 };
 
-export const deletePost = async (req: Request, res: Response) => {
+export const deletePost = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const userId = (req as any).user.userId;
+    const user = (req as AuthRequest).user;
+
+    if (!user) {
+      throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
+    }
+
+    const userId = user.userId;
     const postId = Number(req.params.id);
 
     await postService.deletePost(userId, postId);
@@ -174,24 +131,6 @@ export const deletePost = async (req: Request, res: Response) => {
       message: "게시글 삭제 성공",
     });
   } catch (error) {
-    console.error(error);
-
-    if (error instanceof Error) {
-      if (error.message === "POST_NOT_FOUND") {
-        return res.status(404).json({
-          message: "게시글을 찾을 수 없습니다.",
-        });
-      }
-
-      if (error.message === "FORBIDDEN") {
-        return res.status(403).json({
-          message: "게시글 삭제 권한이 없습니다.",
-        });
-      }
-    }
-
-    return res.status(500).json({
-      message: "게시글 삭제 실패",
-    });
+    next(error);
   }
 };

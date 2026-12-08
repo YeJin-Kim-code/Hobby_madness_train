@@ -1,12 +1,19 @@
-import { Response } from 'express';
+import { AppError } from "../errors/AppError";
+import { ErrorCode } from "../errors/ErrorCode";
+
+import type { Response, NextFunction } from "express";
 import { HobbyRecordService } from '../services/hobby-record.service';
 import { AuthRequest } from '../middlewares/auth.middleware';
 
 const hobbyRecordService = new HobbyRecordService();
 
-export const createHobbyRecord = async (req: AuthRequest, res: Response) => {
+export const createHobbyRecord = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const userId = req.user!.userId;
+    if (!req.user) {
+      throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
+    }
+
+    const userId = req.user.userId;
 
     const hobbyRecord = await hobbyRecordService.createHobbyRecord({
       ...req.body,
@@ -18,21 +25,17 @@ export const createHobbyRecord = async (req: AuthRequest, res: Response) => {
       data: hobbyRecord,
     });
   } catch (error) {
-    if (error instanceof Error) {
-      return res.status(400).json({
-        message: error.message,
-      });
-    }
-
-    return res.status(500).json({
-      message: '서버 오류가 발생했습니다.',
-    });
+    next(error);
   }
 };
 
-export const getHobbyRecords = async (req: AuthRequest, res: Response) => {
+export const getHobbyRecords = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const userId = req.user!.userId;
+    if (!req.user) {
+      throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
+    }
+
+    const userId = req.user.userId;
 
     const records = await hobbyRecordService.getHobbyRecords(userId);
 
@@ -41,24 +44,20 @@ export const getHobbyRecords = async (req: AuthRequest, res: Response) => {
       data: records,
     });
   } catch (error) {
-    if (error instanceof Error) {
-      return res.status(400).json({
-        message: error.message,
-      });
-    }
-
-    return res.status(500).json({
-      message: '서버 오류가 발생했습니다.',
-    });
+    next(error);
   }
 };
 
 export const getHobbyRecordsByHobby = async (
   req: AuthRequest,
-  res: Response
+  res: Response, next: NextFunction
 ) => {
   try {
-    const userId = req.user!.userId;
+    if (!req.user) {
+      throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
+    }
+
+    const userId = req.user.userId;
     const hobbyId = Number(req.params.hobbyId);
 
     const records = await hobbyRecordService.getHobbyRecordsByHobby(
@@ -71,21 +70,17 @@ export const getHobbyRecordsByHobby = async (
       data: records,
     });
   } catch (error) {
-    if (error instanceof Error) {
-      return res.status(400).json({
-        message: error.message,
-      });
-    }
-
-    return res.status(500).json({
-      message: '서버 오류가 발생했습니다.',
-    });
+    next(error);
   }
 };
 
-export const getHobbyRecordById = async (req: AuthRequest, res: Response) => {
+export const getHobbyRecordById = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const userId = req.user!.userId;
+    if (!req.user) {
+      throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
+    }
+
+    const userId = req.user.userId;
     const recordId = Number(req.params.id);
 
     const record = await hobbyRecordService.getHobbyRecordById(
@@ -98,21 +93,17 @@ export const getHobbyRecordById = async (req: AuthRequest, res: Response) => {
       data: record,
     });
   } catch (error) {
-    if (error instanceof Error) {
-      return res.status(404).json({
-        message: error.message,
-      });
-    }
-
-    return res.status(500).json({
-      message: '서버 오류가 발생했습니다.',
-    });
+    next(error);
   }
 };
 
-export const updateHobbyRecord = async (req: AuthRequest, res: Response) => {
+export const updateHobbyRecord = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const userId = req.user!.userId;
+    if (!req.user) {
+      throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
+    }
+
+    const userId = req.user.userId;
     const recordId = Number(req.params.id);
 
     const hobbyRecord = await hobbyRecordService.updateHobbyRecord(
@@ -126,21 +117,17 @@ export const updateHobbyRecord = async (req: AuthRequest, res: Response) => {
       data: hobbyRecord,
     });
   } catch (error) {
-    if (error instanceof Error) {
-      return res.status(400).json({
-        message: error.message,
-      });
-    }
-
-    return res.status(500).json({
-      message: '서버 오류가 발생했습니다.',
-    });
+    next(error);
   }
 };
 
-export const deleteHobbyRecord = async (req: AuthRequest, res: Response) => {
+export const deleteHobbyRecord = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const userId = req.user!.userId;
+    if (!req.user) {
+      throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
+    }
+
+    const userId = req.user.userId;
     const recordId = Number(req.params.id);
 
     const deletedRecord = await hobbyRecordService.deleteHobbyRecord(
@@ -153,14 +140,6 @@ export const deleteHobbyRecord = async (req: AuthRequest, res: Response) => {
       data: deletedRecord,
     });
   } catch (error) {
-    if (error instanceof Error) {
-      return res.status(400).json({
-        message: error.message,
-      });
-    }
-
-    return res.status(500).json({
-      message: '서버 오류가 발생했습니다.',
-    });
+    next(error);
   }
 };

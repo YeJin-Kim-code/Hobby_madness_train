@@ -1,8 +1,10 @@
-import { Response } from "express";
+import type { Response, NextFunction } from "express";
 
-import { AuthRequest } from "../middlewares/auth.middleware";
+import type { AuthRequest } from "../middlewares/auth.middleware";
 
 import { HobbyService } from "../services/hobby.service";
+import { AppError } from "../errors/AppError";
+import { ErrorCode } from "../errors/ErrorCode";
 
 const hobbyService = new HobbyService();
 
@@ -14,12 +16,14 @@ const hobbyService = new HobbyService();
  * 단순 Hobby 목록만 반환하는 게 아니라,
  * 현재 사용자가 해당 취미를 선택했는지도 함께 반환한다.
  */
-export const getHobbies = async (req: AuthRequest, res: Response) => {
+export const getHobbies = async (
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction,
+) => {
   try {
     if (!req.user) {
-      return res.status(401).json({
-        message: "인증 정보가 없습니다.",
-      });
+      throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
     }
 
     const userId = req.user.userId;
@@ -31,23 +35,21 @@ export const getHobbies = async (req: AuthRequest, res: Response) => {
       data: hobbies,
     });
   } catch (error) {
-    console.error(error);
-
-    return res.status(500).json({
-      message: "취미 목록 조회 실패",
-    });
+    next(error);
   }
 };
 
 /*
  * 관심 취미 등록
  */
-export const pinHobby = async (req: AuthRequest, res: Response) => {
+export const pinHobby = async (
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction,
+) => {
   try {
     if (!req.user) {
-      return res.status(401).json({
-        message: "인증 정보가 없습니다.",
-      });
+      throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
     }
 
     const userId = req.user.userId;
@@ -55,9 +57,11 @@ export const pinHobby = async (req: AuthRequest, res: Response) => {
     const hobbyId = Number(req.params.id);
 
     if (Number.isNaN(hobbyId)) {
-      return res.status(400).json({
-        message: "올바르지 않은 취미 ID입니다.",
-      });
+      throw new AppError(
+        400,
+        ErrorCode.INVALID_ID,
+        "올바르지 않은 취미 ID입니다.",
+      );
     }
 
     const result = await hobbyService.pinHobby(userId, hobbyId);
@@ -67,23 +71,21 @@ export const pinHobby = async (req: AuthRequest, res: Response) => {
       data: result,
     });
   } catch (error) {
-    console.error(error);
-
-    return res.status(400).json({
-      message: error instanceof Error ? error.message : "관심 취미 등록 실패",
-    });
+    next(error);
   }
 };
 
 /*
  * 관심 취미 해제
  */
-export const unpinHobby = async (req: AuthRequest, res: Response) => {
+export const unpinHobby = async (
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction,
+) => {
   try {
     if (!req.user) {
-      return res.status(401).json({
-        message: "인증 정보가 없습니다.",
-      });
+      throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
     }
 
     const userId = req.user.userId;
@@ -91,9 +93,11 @@ export const unpinHobby = async (req: AuthRequest, res: Response) => {
     const hobbyId = Number(req.params.id);
 
     if (Number.isNaN(hobbyId)) {
-      return res.status(400).json({
-        message: "올바르지 않은 취미 ID입니다.",
-      });
+      throw new AppError(
+        400,
+        ErrorCode.INVALID_ID,
+        "올바르지 않은 취미 ID입니다.",
+      );
     }
 
     const result = await hobbyService.unpinHobby(userId, hobbyId);
@@ -103,10 +107,6 @@ export const unpinHobby = async (req: AuthRequest, res: Response) => {
       data: result,
     });
   } catch (error) {
-    console.error(error);
-
-    return res.status(400).json({
-      message: error instanceof Error ? error.message : "관심 취미 해제 실패",
-    });
+    next(error);
   }
 };
