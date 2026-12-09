@@ -1,15 +1,43 @@
+import type { Request, Response, NextFunction } from "express";
+
 import { AppError } from "../errors/AppError";
 import { ErrorCode } from "../errors/ErrorCode";
+
 import type { AuthRequest } from "../middlewares/auth.middleware";
 
-import type { Request, Response, NextFunction } from "express";
+import type {
+  CreateCommentBody,
+  UpdateCommentBody,
+  CommentPostIdParams,
+  CommentIdParams,
+} from "../schemas/comment.schema";
+
 import * as commentService from "../services/comment.service";
 
+// ========================================
+// 검증 완료 데이터 확인
+// ========================================
 
+function requireValidated<T>(value: T | undefined): T {
+  if (value === undefined) {
+    throw new AppError(
+      500,
+      ErrorCode.INTERNAL_SERVER_ERROR,
+      "서버 오류가 발생했습니다.",
+    );
+  }
+
+  return value;
+}
+
+// ========================================
 // 댓글 작성
+// ========================================
+
 export const createComment = async (
   req: Request,
-  res: Response, next: NextFunction
+  res: Response,
+  next: NextFunction,
 ) => {
   try {
     const user = (req as AuthRequest).user;
@@ -18,19 +46,18 @@ export const createComment = async (
       throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
     }
 
-    const userId = user.userId;
-    const postId = Number(req.params.postId);
+    const params = requireValidated(
+      res.locals.validated?.params as CommentPostIdParams | undefined,
+    );
 
-    const { content } = req.body;
-
-    if (!content) {
-      throw new AppError(400, ErrorCode.BAD_REQUEST, "댓글 내용을 입력해주세요.");
-    }
+    const body = requireValidated(
+      res.locals.validated?.body as CreateCommentBody | undefined,
+    );
 
     const comment = await commentService.createComment(
-      userId,
-      postId,
-      content
+      user.userId,
+      params.postId,
+      body.content,
     );
 
     return res.status(201).json({
@@ -42,16 +69,21 @@ export const createComment = async (
   }
 };
 
-
+// ========================================
 // 댓글 조회
+// ========================================
+
 export const getComments = async (
-  req: Request,
-  res: Response, next: NextFunction
+  _req: Request,
+  res: Response,
+  next: NextFunction,
 ) => {
   try {
-    const postId = Number(req.params.postId);
+    const params = requireValidated(
+      res.locals.validated?.params as CommentPostIdParams | undefined,
+    );
 
-    const comments = await commentService.getComments(postId);
+    const comments = await commentService.getComments(params.postId);
 
     return res.status(200).json({
       message: "댓글 조회 성공",
@@ -62,11 +94,14 @@ export const getComments = async (
   }
 };
 
-
+// ========================================
 // 댓글 수정
+// ========================================
+
 export const updateComment = async (
   req: Request,
-  res: Response, next: NextFunction
+  res: Response,
+  next: NextFunction,
 ) => {
   try {
     const user = (req as AuthRequest).user;
@@ -75,19 +110,18 @@ export const updateComment = async (
       throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
     }
 
-    const userId = user.userId;
-    const commentId = Number(req.params.id);
+    const params = requireValidated(
+      res.locals.validated?.params as CommentIdParams | undefined,
+    );
 
-    const { content } = req.body;
-
-    if (!content) {
-      throw new AppError(400, ErrorCode.BAD_REQUEST, "댓글 내용을 입력해주세요.");
-    }
+    const body = requireValidated(
+      res.locals.validated?.body as UpdateCommentBody | undefined,
+    );
 
     const comment = await commentService.updateComment(
-      userId,
-      commentId,
-      content
+      user.userId,
+      params.id,
+      body.content,
     );
 
     return res.status(200).json({
@@ -99,11 +133,14 @@ export const updateComment = async (
   }
 };
 
-
+// ========================================
 // 댓글 삭제
+// ========================================
+
 export const deleteComment = async (
   req: Request,
-  res: Response, next: NextFunction
+  res: Response,
+  next: NextFunction,
 ) => {
   try {
     const user = (req as AuthRequest).user;
@@ -112,13 +149,11 @@ export const deleteComment = async (
       throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
     }
 
-    const userId = user.userId;
-    const commentId = Number(req.params.id);
-
-    await commentService.deleteComment(
-      userId,
-      commentId
+    const params = requireValidated(
+      res.locals.validated?.params as CommentIdParams | undefined,
     );
+
+    await commentService.deleteComment(user.userId, params.id);
 
     return res.status(200).json({
       message: "댓글 삭제 성공",

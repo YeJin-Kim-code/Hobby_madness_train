@@ -3,27 +3,50 @@ import { ErrorCode } from "../errors/ErrorCode";
 
 import type { Response, NextFunction } from "express";
 
-import { AuthRequest } from "../middlewares/auth.middleware";
+import type { AuthRequest } from "../middlewares/auth.middleware";
+
+import type { AiSummaryParams } from "../schemas/ai.schema";
 
 import * as aiService from "../services/ai.service";
+
+// ========================================
+// 검증 완료 데이터 확인
+// ========================================
+
+function requireValidated<T>(value: T | undefined): T {
+  if (value === undefined) {
+    throw new AppError(
+      500,
+      ErrorCode.INTERNAL_SERVER_ERROR,
+      "서버 오류가 발생했습니다.",
+    );
+  }
+
+  return value;
+}
 
 // ========================================
 // 게시글 AI 요약
 // ========================================
 
-export const summarizePost = async (req: AuthRequest, res: Response, next: NextFunction) => {
+export const summarizePost = async (
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction,
+) => {
   try {
-    const postId = Number(req.params.postId);
-
-    if (Number.isNaN(postId)) {
-      throw new AppError(400, ErrorCode.INVALID_ID, "올바른 게시글 ID를 입력해주세요.");
+    if (!req.user) {
+      throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
     }
 
-    const summary = await aiService.summarizePost(postId);
+    const params = requireValidated(
+      res.locals.validated?.params as AiSummaryParams | undefined,
+    );
+
+    const summary = await aiService.summarizePost(params.postId);
 
     return res.status(200).json({
       message: "AI 게시글 요약 성공",
-
       data: {
         summary,
       },
@@ -37,19 +60,20 @@ export const summarizePost = async (req: AuthRequest, res: Response, next: NextF
 // 취미 유형 AI 분석
 // ========================================
 
-export const analyzeHobbyType = async (req: AuthRequest, res: Response, next: NextFunction) => {
+export const analyzeHobbyType = async (
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction,
+) => {
   try {
     if (!req.user) {
       throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
     }
 
-    const userId = req.user.userId;
-
-    const result = await aiService.analyzeHobbyType(userId);
+    const result = await aiService.analyzeHobbyType(req.user.userId);
 
     return res.status(200).json({
       message: "AI 취미 유형 분석 성공",
-
       data: result,
     });
   } catch (error) {
@@ -57,10 +81,10 @@ export const analyzeHobbyType = async (req: AuthRequest, res: Response, next: Ne
   }
 };
 
+// ========================================
+// 기존 AI Service 오류 호환 처리
+// ========================================
 
-/*
- * Temporary compatibility adapter for legacy AI Service errors.
- */
 function normalizeAiError(error: unknown): unknown {
   if (error instanceof AppError) {
     return error;

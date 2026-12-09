@@ -9,37 +9,56 @@ import {
 
 import { authenticate } from "../middlewares/auth.middleware";
 
-const router = Router();
+import { validateRequest } from "../middlewares/validation.middleware";
 
+import {
+  createCommentBodySchema,
+  updateCommentBodySchema,
+  commentPostIdParamsSchema,
+  commentIdParamsSchema,
+} from "../schemas/comment.schema";
+
+const router = Router();
 
 // 댓글 작성
 router.post(
   "/posts/:postId/comments",
   authenticate,
-  createComment
+  validateRequest({
+    params: commentPostIdParamsSchema,
+    body: createCommentBodySchema,
+  }),
+  createComment,
 );
-
 
 // 댓글 조회
 router.get(
   "/posts/:postId/comments",
-  getComments
+  validateRequest({
+    params: commentPostIdParamsSchema,
+  }),
+  getComments,
 );
-
 
 // 댓글 수정
 router.patch(
   "/comments/:id",
   authenticate,
-  updateComment
+  validateRequest({
+    params: commentIdParamsSchema,
+    body: updateCommentBodySchema,
+  }),
+  updateComment,
 );
-
 
 // 댓글 삭제
 router.delete(
   "/comments/:id",
   authenticate,
-  deleteComment
+  validateRequest({
+    params: commentIdParamsSchema,
+  }),
+  deleteComment,
 );
 
 export default router;

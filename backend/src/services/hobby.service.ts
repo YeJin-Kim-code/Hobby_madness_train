@@ -98,7 +98,11 @@ export class HobbyService {
     });
 
     if (!user) {
-      throw new AppError(404, ErrorCode.USER_NOT_FOUND, "사용자를 찾을 수 없습니다.");
+      throw new AppError(
+        404,
+        ErrorCode.USER_NOT_FOUND,
+        "사용자를 찾을 수 없습니다.",
+      );
     }
 
     const hobby = await this.hobbyRepository.findOne({
@@ -108,7 +112,11 @@ export class HobbyService {
     });
 
     if (!hobby) {
-      throw new AppError(404, ErrorCode.HOBBY_NOT_FOUND, "취미를 찾을 수 없습니다.");
+      throw new AppError(
+        404,
+        ErrorCode.HOBBY_NOT_FOUND,
+        "취미를 찾을 수 없습니다.",
+      );
     }
 
     /*
@@ -181,7 +189,11 @@ export class HobbyService {
     });
 
     if (!userHobby) {
-      throw new AppError(404, ErrorCode.HOBBY_NOT_PINNED, "관심 취미로 등록되어 있지 않습니다.");
+      throw new AppError(
+        404,
+        ErrorCode.HOBBY_NOT_PINNED,
+        "관심 취미로 등록되어 있지 않습니다.",
+      );
     }
 
     /*

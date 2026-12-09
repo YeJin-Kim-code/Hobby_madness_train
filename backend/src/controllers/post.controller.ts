@@ -1,16 +1,40 @@
+import type { Request, Response, NextFunction } from "express";
+
 import { AppError } from "../errors/AppError";
 import { ErrorCode } from "../errors/ErrorCode";
+
 import type { AuthRequest } from "../middlewares/auth.middleware";
 
-import type { Request, Response, NextFunction } from "express";
+import type {
+  CreatePostBody,
+  UpdatePostBody,
+  PostIdParams,
+} from "../schemas/post.schema";
+
 import * as postService from "../services/post.service";
+
+// ========================================
+// 검증된 데이터 존재 여부 확인
+// ========================================
+function requireValidated<T>(value: T | undefined): T {
+  if (value === undefined) {
+    throw new AppError(
+      500,
+      ErrorCode.INTERNAL_SERVER_ERROR,
+      "서버 오류가 발생했습니다.",
+    );
+  }
+
+  return value;
+}
 
 // ========================================
 // 게시글 목록 조회
 // ========================================
 export const getPosts = async (
   req: Request,
-  res: Response, next: NextFunction,
+  res: Response,
+  next: NextFunction,
 ) => {
   try {
     const posts = await postService.getPosts();
@@ -29,16 +53,15 @@ export const getPosts = async (
 // ========================================
 export const getPost = async (
   req: Request,
-  res: Response, next: NextFunction,
+  res: Response,
+  next: NextFunction,
 ) => {
   try {
-    const postId = Number(req.params.id);
+    const params = requireValidated(
+      res.locals.validated?.params as PostIdParams | undefined,
+    );
 
-    if (Number.isNaN(postId)) {
-      throw new AppError(400, ErrorCode.BAD_REQUEST, "잘못된 게시글 ID입니다.");
-    }
-
-    const post = await postService.getPost(postId);
+    const post = await postService.getPost(params.id);
 
     return res.status(200).json({
       message: "게시글 조회 성공",
@@ -49,7 +72,14 @@ export const getPost = async (
   }
 };
 
-export const createPost = async (req: Request, res: Response, next: NextFunction) => {
+// ========================================
+// 게시글 작성
+// ========================================
+export const createPost = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
   try {
     const user = (req as AuthRequest).user;
 
@@ -57,18 +87,15 @@ export const createPost = async (req: Request, res: Response, next: NextFunction
       throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
     }
 
-    const userId = user.userId;
-    const { hobbyId, title, content } = req.body;
-
-    if (!hobbyId || !title || !content) {
-      throw new AppError(400, ErrorCode.BAD_REQUEST, "취미, 제목, 내용을 모두 입력해주세요.");
-    }
+    const body = requireValidated(
+      res.locals.validated?.body as CreatePostBody | undefined,
+    );
 
     const post = await postService.createPost(
-      userId,
-      hobbyId,
-      title,
-      content
+      user.userId,
+      body.hobbyId,
+      body.title,
+      body.content,
     );
 
     return res.status(201).json({
@@ -80,7 +107,14 @@ export const createPost = async (req: Request, res: Response, next: NextFunction
   }
 };
 
-export const updatePost = async (req: Request, res: Response, next: NextFunction) => {
+// ========================================
+// 게시글 수정
+// ========================================
+export const updatePost = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
   try {
     const user = (req as AuthRequest).user;
 
@@ -88,21 +122,20 @@ export const updatePost = async (req: Request, res: Response, next: NextFunction
       throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
     }
 
-    const userId = user.userId;
-    const postId = Number(req.params.id);
+    const params = requireValidated(
+      res.locals.validated?.params as PostIdParams | undefined,
+    );
 
-    const { hobbyId, title, content } = req.body;
-
-    if (!hobbyId || !title || !content) {
-      throw new AppError(400, ErrorCode.BAD_REQUEST, "취미, 제목, 내용을 모두 입력해주세요.");
-    }
+    const body = requireValidated(
+      res.locals.validated?.body as UpdatePostBody | undefined,
+    );
 
     const post = await postService.updatePost(
-      userId,
-      postId,
-      title,
-      content,
-      hobbyId
+      user.userId,
+      params.id,
+      body.title,
+      body.content,
+      body.hobbyId,
     );
 
     return res.status(200).json({
@@ -114,7 +147,14 @@ export const updatePost = async (req: Request, res: Response, next: NextFunction
   }
 };
 
-export const deletePost = async (req: Request, res: Response, next: NextFunction) => {
+// ========================================
+// 게시글 삭제
+// ========================================
+export const deletePost = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
   try {
     const user = (req as AuthRequest).user;
 
@@ -122,10 +162,11 @@ export const deletePost = async (req: Request, res: Response, next: NextFunction
       throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
     }
 
-    const userId = user.userId;
-    const postId = Number(req.params.id);
+    const params = requireValidated(
+      res.locals.validated?.params as PostIdParams | undefined,
+    );
 
-    await postService.deletePost(userId, postId);
+    await postService.deletePost(user.userId, params.id);
 
     return res.status(200).json({
       message: "게시글 삭제 성공",
