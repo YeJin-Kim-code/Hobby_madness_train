@@ -16,65 +16,72 @@ export class HobbyRecordService {
   private stampRepository = AppDataSource.getRepository(Stamp);
 
   async createHobbyRecord(createHobbyRecordDto: CreateHobbyRecordDto) {
-    const { userId, hobbyId, title, content, activityDate, goalAchieved } =
-      createHobbyRecordDto;
+    return AppDataSource.transaction(async (manager) => {
+      const userRepository = manager.getRepository(User);
+      const hobbyRepository = manager.getRepository(Hobby);
+      const hobbyRecordRepository = manager.getRepository(HobbyRecord);
+      const stampRepository = manager.getRepository(Stamp);
 
-    const user = await this.userRepository.findOne({
-      where: { id: userId },
+      const { userId, hobbyId, title, content, activityDate, goalAchieved } =
+        createHobbyRecordDto;
+
+      const user = await userRepository.findOne({
+        where: { id: userId },
+      });
+
+      if (!user) {
+        throw new AppError(404, ErrorCode.USER_NOT_FOUND, "존재하지 않는 사용자입니다.");
+      }
+
+      const hobby = await hobbyRepository.findOne({
+        where: { id: hobbyId },
+      });
+
+      if (!hobby) {
+        throw new AppError(404, ErrorCode.HOBBY_NOT_FOUND, "존재하지 않는 취미입니다.");
+      }
+
+      const hobbyRecord = hobbyRecordRepository.create({
+        user,
+        hobby,
+        title,
+        content,
+        activityDate,
+        goalAchieved: goalAchieved ?? false,
+      });
+
+      const savedRecord = await hobbyRecordRepository.save(hobbyRecord);
+
+      const stamp = stampRepository.create({
+        user,
+        hobby,
+        record: savedRecord,
+        stampType: savedRecord.goalAchieved
+          ? StampType.GOAL_ACHIEVED
+          : StampType.RECORD_CREATED,
+      });
+
+      await stampRepository.save(stamp);
+
+      return {
+        id: savedRecord.id,
+        title: savedRecord.title,
+        content: savedRecord.content,
+        activityDate: savedRecord.activityDate,
+        goalAchieved: savedRecord.goalAchieved,
+        user: {
+          id: user.id,
+          email: user.email,
+          nickname: user.nickname,
+        },
+        hobby: {
+          id: hobby.id,
+          name: hobby.name,
+        },
+        createdAt: savedRecord.createdAt,
+        updatedAt: savedRecord.updatedAt,
+      };
     });
-
-    if (!user) {
-      throw new AppError(404, ErrorCode.USER_NOT_FOUND, "존재하지 않는 사용자입니다.");
-    }
-
-    const hobby = await this.hobbyRepository.findOne({
-      where: { id: hobbyId },
-    });
-
-    if (!hobby) {
-      throw new AppError(404, ErrorCode.HOBBY_NOT_FOUND, "존재하지 않는 취미입니다.");
-    }
-
-    const hobbyRecord = this.hobbyRecordRepository.create({
-      user,
-      hobby,
-      title,
-      content,
-      activityDate,
-      goalAchieved: goalAchieved ?? false,
-    });
-
-    const savedRecord = await this.hobbyRecordRepository.save(hobbyRecord);
-
-    const stamp = this.stampRepository.create({
-      user,
-      hobby,
-      record: savedRecord,
-      stampType: savedRecord.goalAchieved
-        ? StampType.GOAL_ACHIEVED
-        : StampType.RECORD_CREATED,
-    });
-
-    await this.stampRepository.save(stamp);
-
-    return {
-      id: savedRecord.id,
-      title: savedRecord.title,
-      content: savedRecord.content,
-      activityDate: savedRecord.activityDate,
-      goalAchieved: savedRecord.goalAchieved,
-      user: {
-        id: user.id,
-        email: user.email,
-        nickname: user.nickname,
-      },
-      hobby: {
-        id: hobby.id,
-        name: hobby.name,
-      },
-      createdAt: savedRecord.createdAt,
-      updatedAt: savedRecord.updatedAt,
-    };
   }
 
   async getHobbyRecords(userId: number) {
@@ -172,70 +179,151 @@ export class HobbyRecordService {
     recordId: number,
     updateHobbyRecordDto: UpdateHobbyRecordDto
   ) {
-    const record = await this.hobbyRecordRepository.findOne({
-      where: {
-        id: recordId,
-      },
-      relations: {
-        user: true,
-        hobby: true,
-      },
+    return AppDataSource.transaction(async (manager) => {
+      const hobbyRecordRepository =
+        manager.getRepository(HobbyRecord);
+
+      const stampRepository =
+        manager.getRepository(Stamp);
+
+      const record = await hobbyRecordRepository.findOne({
+        where: {
+          id: recordId,
+        },
+        relations: {
+          user: true,
+          hobby: true,
+        },
+        lock: {
+          mode: "pessimistic_write",
+        },
+      });
+
+      if (!record) {
+        throw new AppError(
+          404,
+          ErrorCode.HOBBY_RECORD_NOT_FOUND,
+          "기록을 찾을 수 없습니다."
+        );
+      }
+
+      if (record.user.id !== userId) {
+        throw new AppError(
+          403,
+          ErrorCode.FORBIDDEN,
+          "수정 권한이 없습니다."
+        );
+      }
+
+      const stamp = await stampRepository.findOne({
+        where: {
+          record: { id: record.id },
+        },
+        relations: {
+          user: true,
+          hobby: true,
+        },
+        lock: {
+          mode: "pessimistic_write",
+        },
+      });
+
+      if (
+        !stamp ||
+        stamp.user.id !== record.user.id ||
+        String(stamp.hobby.id) !== String(record.hobby.id) ||
+        stamp.stampType !== (
+          record.goalAchieved
+            ? StampType.GOAL_ACHIEVED
+            : StampType.RECORD_CREATED
+        )
+      ) {
+        throw new Error(
+          "Record and stamp integrity violation"
+        );
+      }
+
+      record.title =
+        updateHobbyRecordDto.title ?? record.title;
+
+      record.content =
+        updateHobbyRecordDto.content ?? record.content;
+
+      record.activityDate =
+        updateHobbyRecordDto.activityDate ?? record.activityDate;
+
+      record.goalAchieved =
+        updateHobbyRecordDto.goalAchieved ?? record.goalAchieved;
+
+      const expectedStampType = record.goalAchieved
+        ? StampType.GOAL_ACHIEVED
+        : StampType.RECORD_CREATED;
+
+      await hobbyRecordRepository.save(record);
+
+      if (stamp.stampType !== expectedStampType) {
+        stamp.stampType = expectedStampType;
+        await stampRepository.save(stamp);
+      }
+
+      return {
+        id: record.id,
+        title: record.title,
+        content: record.content,
+        activityDate: record.activityDate,
+        goalAchieved: record.goalAchieved,
+        hobby: {
+          id: record.hobby.id,
+          name: record.hobby.name,
+        },
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+      };
     });
-
-    if (!record) {
-      throw new AppError(404, ErrorCode.HOBBY_RECORD_NOT_FOUND, "기록을 찾을 수 없습니다.");
-    }
-
-    if (record.user.id !== userId) {
-      throw new AppError(403, ErrorCode.FORBIDDEN, "수정 권한이 없습니다.");
-    }
-
-    record.title = updateHobbyRecordDto.title ?? record.title;
-    record.content = updateHobbyRecordDto.content ?? record.content;
-    record.activityDate =
-      updateHobbyRecordDto.activityDate ?? record.activityDate;
-    record.goalAchieved =
-      updateHobbyRecordDto.goalAchieved ?? record.goalAchieved;
-
-    await this.hobbyRecordRepository.save(record);
-
-    return {
-      id: record.id,
-      title: record.title,
-      content: record.content,
-      activityDate: record.activityDate,
-      goalAchieved: record.goalAchieved,
-      hobby: {
-        id: record.hobby.id,
-        name: record.hobby.name,
-      },
-      createdAt: record.createdAt,
-      updatedAt: record.updatedAt,
-    };
   }
 
   async deleteHobbyRecord(userId: number, recordId: number) {
-    const record = await this.hobbyRecordRepository.findOne({
-      where: {
-        id: recordId,
-      },
-      relations: {
-        user: true,
-      },
+    return AppDataSource.transaction(async (manager) => {
+      const hobbyRecordRepository =
+        manager.getRepository(HobbyRecord);
+
+      const record = await hobbyRecordRepository.findOne({
+        where: {
+          id: recordId,
+        },
+        relations: {
+          user: true,
+        },
+        lock: {
+          mode: "pessimistic_write",
+        },
+      });
+
+      if (!record) {
+        throw new AppError(
+          404,
+          ErrorCode.HOBBY_RECORD_NOT_FOUND,
+          "기록을 찾을 수 없습니다."
+        );
+      }
+
+      if (record.user.id !== userId) {
+        throw new AppError(
+          403,
+          ErrorCode.FORBIDDEN,
+          "삭제 권한이 없습니다."
+        );
+      }
+
+      const deletedRecordId = record.id;
+
+      // The record foreign key deletes its stamp
+      // through ON DELETE CASCADE.
+      await hobbyRecordRepository.remove(record);
+
+      return {
+        id: deletedRecordId,
+      };
     });
-
-    if (!record) {
-      throw new AppError(404, ErrorCode.HOBBY_RECORD_NOT_FOUND, "기록을 찾을 수 없습니다.");
-    }
-
-    if (record.user.id !== userId) {
-      throw new AppError(403, ErrorCode.FORBIDDEN, "삭제 권한이 없습니다.");
-    }
-
-    await this.hobbyRecordRepository.remove(record);
-
-    return {
-      id: record.id,
-    };
   }
 }

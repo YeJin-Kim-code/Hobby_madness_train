@@ -1,5 +1,6 @@
 import {
   Entity,
+  Check,
   PrimaryGeneratedColumn,
   Column,
   ManyToOne,
@@ -12,15 +13,16 @@ import { User } from "./user.entity";
 import { Hobby } from "./hobby.entity";
 
 @Entity("hobby_records")
+@Check("CHK_hobby_records_goal_achieved", "`goal_achieved` IN (0, 1)")
 export class HobbyRecord {
   @PrimaryGeneratedColumn()
   id!: number;
 
-  @ManyToOne(() => User)
+  @ManyToOne(() => User, { nullable: false, onDelete: "RESTRICT" })
   @JoinColumn({ name: "user_id" })
   user!: User;
 
-  @ManyToOne(() => Hobby)
+  @ManyToOne(() => Hobby, { nullable: false, onDelete: "RESTRICT" })
   @JoinColumn({ name: "hobby_id" })
   hobby!: Hobby;
 
