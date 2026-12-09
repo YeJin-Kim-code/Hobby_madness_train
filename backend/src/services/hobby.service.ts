@@ -91,80 +91,78 @@ export class HobbyService {
    * 취미 선택
    */
   async pinHobby(userId: number, hobbyId: number) {
-    const user = await this.userRepository.findOne({
-      where: {
-        id: userId,
-      },
-    });
+    return AppDataSource.transaction("READ COMMITTED", async (manager) => {
+      const userRepository =
+        manager.getRepository(User);
 
-    if (!user) {
-      throw new AppError(
-        404,
-        ErrorCode.USER_NOT_FOUND,
-        "사용자를 찾을 수 없습니다.",
-      );
-    }
+      const hobbyRepository =
+        manager.getRepository(Hobby);
 
-    const hobby = await this.hobbyRepository.findOne({
-      where: {
-        id: hobbyId,
-      },
-    });
+      const userHobbyRepository =
+        manager.getRepository(UserHobby);
 
-    if (!hobby) {
-      throw new AppError(
-        404,
-        ErrorCode.HOBBY_NOT_FOUND,
-        "취미를 찾을 수 없습니다.",
-      );
-    }
-
-    /*
-     * 과거에 선택했다가 해제한 취미인지 확인한다.
-     */
-    const existingUserHobby = await this.userHobbyRepository.findOne({
-      where: {
-        user: {
+      const user = await userRepository.findOne({
+        where: {
           id: userId,
         },
-        hobby: {
+      });
+
+      if (!user) {
+        throw new AppError(
+          404,
+          ErrorCode.USER_NOT_FOUND,
+          "사용자를 찾을 수 없습니다.",
+        );
+      }
+
+      const hobby = await hobbyRepository.findOne({
+        where: {
           id: hobbyId,
         },
-      },
+      });
 
-      relations: {
-        user: true,
-        hobby: true,
-      },
-    });
+      if (!hobby) {
+        throw new AppError(
+          404,
+          ErrorCode.HOBBY_NOT_FOUND,
+          "취미를 찾을 수 없습니다.",
+        );
+      }
 
-    /*
-     * 이미 UserHobby가 있다면 새 row를 만들지 않고
-     * 다시 활성화한다.
-     */
-    if (existingUserHobby) {
-      existingUserHobby.isPinned = true;
+      // Atomic insert or reactivation using the composite
+      // UNIQUE constraint on (user_id, hobby_id).
+      await manager.query(
+        "INSERT INTO user_hobbies " +
+          "(user_id, hobby_id, is_pinned) " +
+          "VALUES (?, ?, 1) " +
+          "ON DUPLICATE KEY UPDATE is_pinned = 1",
+        [userId, hobbyId],
+      );
 
       const savedUserHobby =
-        await this.userHobbyRepository.save(existingUserHobby);
+        await userHobbyRepository.findOne({
+          where: {
+            user: {
+              id: userId,
+            },
+            hobby: {
+              id: hobbyId,
+            },
+          },
+          relations: {
+            user: true,
+            hobby: true,
+          },
+        });
 
-      // 민감정보가 제외된 응답 객체 반환
+      if (!savedUserHobby || !savedUserHobby.isPinned) {
+        throw new Error(
+          "User hobby upsert integrity violation"
+        );
+      }
+
       return this.toUserHobbyResponse(savedUserHobby);
-    }
-
-    /*
-     * 처음 선택하는 취미라면 새로운 UserHobby 생성
-     */
-    const userHobby = this.userHobbyRepository.create({
-      user,
-      hobby,
-      isPinned: true,
     });
-
-    const savedUserHobby = await this.userHobbyRepository.save(userHobby);
-
-    // 민감정보가 제외된 응답 객체 반환
-    return this.toUserHobbyResponse(savedUserHobby);
   }
 
   /*
