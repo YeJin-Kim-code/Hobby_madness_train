@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
-    "dev": "ts-node-dev --respawn --transpile-only src/server.ts",
+    "dev": "node --watch -r ts-node/register/transpile-only src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js"
   },
@@ -17,12 +17,12 @@
     "bcrypt": "^6.0.0",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
-    "express": "^5.2.1",
+    "express": "5.3.0",
     "groq-sdk": "^1.6.0",
     "jsonwebtoken": "^9.0.3",
-    "mysql2": "^3.22.4",
+    "mysql2": "3.26.3",
     "reflect-metadata": "^0.2.2",
-    "typeorm": "^1.0.0",
+    "typeorm": "1.1.4",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -30,7 +30,7 @@
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/jsonwebtoken": "^9.0.10",
-    "ts-node-dev": "^2.0.0",
-    "typescript": "^6.0.3"
+    "typescript": "^6.0.3",
+    "ts-node": "10.9.2"
   }
 }
