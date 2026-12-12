@@ -1,6 +1,8 @@
+import { getAccessToken } from "../auth/accessTokenStore";
 import axios from "axios";
 
 const api = axios.create({
+  withCredentials: true,
   baseURL: import.meta.env.VITE_API_URL,
 
   headers: {
@@ -14,7 +16,7 @@ const api = axios.create({
 //
 // 모든 API 요청이 서버로 가기 직전에 실행된다.
 //
-// localStorage에 JWT가 있으면
+// 메모리 저장소에 Access Token이 있으면
 //
 // Authorization: Bearer JWT
 //
@@ -22,7 +24,7 @@ const api = axios.create({
 //
 api.interceptors.request.use(
   (config) => {
-    const token = localStorage.getItem("token");
+    const token = getAccessToken();
 
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
