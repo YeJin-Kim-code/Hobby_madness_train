@@ -46,3 +46,11 @@ export type SignupBody = z.infer<typeof signupBodySchema>;
 
 // 검증 완료된 로그인 데이터 타입
 export type LoginBody = z.infer<typeof loginBodySchema>;
+
+// Refresh and logout accept no body fields.
+export const authSessionBodySchema =
+  z.strictObject({}).optional();
+
+// Refresh and logout accept no query parameters.
+export const authSessionQuerySchema =
+  z.strictObject({});

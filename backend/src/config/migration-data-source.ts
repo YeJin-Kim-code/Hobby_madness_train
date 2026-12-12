@@ -1,7 +1,8 @@
-﻿import "reflect-metadata";
+import "reflect-metadata";
 import { DataSource } from "typeorm";
 import dotenv from "dotenv";
 import path from "node:path";
+import { resolveDatabaseTls } from "./database-tls";
 
 dotenv.config({ quiet: true });
 
@@ -33,6 +34,8 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error("Invalid database port");
 }
 
+const ssl = resolveDatabaseTls(host);
+
 const migrationDataSource = new DataSource({
   type: "mysql",
   host,
@@ -40,6 +43,8 @@ const migrationDataSource = new DataSource({
   username,
   password,
   database,
+
+  ...(ssl ? { ssl } : {}),
 
   synchronize: false,
   migrationsRun: false,

@@ -1,55 +1,91 @@
-import { Request, Response, NextFunction } from 'express';
-import jwt from 'jsonwebtoken';
+import type {
+  Request,
+  Response,
+  NextFunction,
+} from "express";
+
+import {
+  verifyAccessToken,
+  AccessTokenConfigError,
+  InvalidAccessTokenError,
+} from "../utils/access-token.util";
+
+import type {
+  AccessTokenClaims,
+} from "../utils/access-token.util";
+
+import { AppError } from "../errors/AppError";
+import { ErrorCode } from "../errors/ErrorCode";
 
 export interface AuthRequest extends Request {
-  user?: {
-    userId: number;
-    email: string;
-  };
+  user?: AccessTokenClaims;
+}
+
+function invalidToken(): AppError {
+  return new AppError(
+    401,
+    ErrorCode.INVALID_TOKEN,
+    "유효하지 않은 인증 토큰입니다."
+  );
 }
 
 export const authenticate = (
   req: AuthRequest,
-  res: Response,
+  _res: Response,
   next: NextFunction
-) => {
-  try {
-    const authHeader = req.headers.authorization;
+): void => {
+  delete req.user;
 
-    if (!authHeader) {
-      return res.status(401).json({
-        message: '토큰이 없습니다.',
-      });
-    }
+  const authorization =
+    req.headers.authorization;
 
-    const token = authHeader.split(' ')[1];
-
-    if (!token) {
-      return res.status(401).json({
-        message: '토큰 형식이 올바르지 않습니다.',
-      });
-    }
-
-    const jwtSecret = process.env.JWT_SECRET;
-
-    if (!jwtSecret) {
-      throw new Error('JWT_SECRET이 설정되지 않았습니다.');
-    }
-
-    const decoded = jwt.verify(token, jwtSecret) as {
-      userId: number;
-      email: string;
-    };
-
-    req.user = {
-      userId: decoded.userId,
-      email: decoded.email,
-    };
-
-    next();
-  } catch (error) {
-    return res.status(401).json({
-      message: '유효하지 않은 토큰입니다.',
-    });
+  if (
+    typeof authorization !== "string" ||
+    authorization.length > 4103
+  ) {
+    next(invalidToken());
+    return;
   }
+
+  const match =
+    /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i
+      .exec(authorization);
+
+  const token = match?.[1];
+
+  if (
+    !match ||
+    match[0] !== authorization ||
+    typeof token !== "string" ||
+    token.length === 0
+  ) {
+    next(invalidToken());
+    return;
+  }
+
+  try {
+    req.user = verifyAccessToken(token);
+
+  } catch (error) {
+    if (error instanceof InvalidAccessTokenError) {
+      next(invalidToken());
+      return;
+    }
+
+    if (error instanceof AccessTokenConfigError) {
+      next(
+        new AppError(
+          500,
+          ErrorCode.INTERNAL_SERVER_ERROR,
+          "서버 인증 설정 오류입니다."
+        )
+      );
+      return;
+    }
+
+    next(error);
+    return;
+  }
+
+  next();
 };

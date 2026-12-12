@@ -1,6 +1,7 @@
 import "reflect-metadata";
 import { DataSource } from "typeorm";
 import dotenv from "dotenv";
+import { resolveDatabaseTls } from "./database-tls";
 
 dotenv.config();
 
@@ -14,6 +15,8 @@ if (!DB_HOST || !DB_PORT || !DB_USERNAME || !DB_PASSWORD || !DB_DATABASE) {
   throw new Error("Database environment variables are missing");
 }
 
+const ssl = resolveDatabaseTls(DB_HOST);
+
 export const AppDataSource = new DataSource({
   type: "mysql",
   host: DB_HOST,
@@ -21,6 +24,8 @@ export const AppDataSource = new DataSource({
   username: DB_USERNAME,
   password: DB_PASSWORD,
   database: DB_DATABASE,
+
+  ...(ssl ? { ssl } : {}),
 
   synchronize: false,
   migrationsRun: false,
