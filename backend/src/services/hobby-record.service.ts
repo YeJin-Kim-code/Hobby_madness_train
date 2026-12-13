@@ -9,7 +9,12 @@ import { Stamp, StampType } from '../entities/stamp.entity';
 import { CreateHobbyRecordDto } from '../dto/create-hobby-record.dto';
 import { UpdateHobbyRecordDto } from '../dto/update-hobby-record.dto';
 
+import { AiHobbyDataRevisionService } from "./ai-hobby-data-revision.service";
+
 export class HobbyRecordService {
+  private readonly aiRevisionService =
+    new AiHobbyDataRevisionService();
+
   private hobbyRecordRepository = AppDataSource.getRepository(HobbyRecord);
   private userRepository = AppDataSource.getRepository(User);
   private hobbyRepository = AppDataSource.getRepository(Hobby);
@@ -40,6 +45,11 @@ export class HobbyRecordService {
       if (!hobby) {
         throw new AppError(404, ErrorCode.HOBBY_NOT_FOUND, "존재하지 않는 취미입니다.");
       }
+
+      await this.aiRevisionService.increment(
+        manager,
+        userId,
+      );
 
       const hobbyRecord = hobbyRecordRepository.create({
         user,
@@ -180,6 +190,11 @@ export class HobbyRecordService {
     updateHobbyRecordDto: UpdateHobbyRecordDto
   ) {
     return AppDataSource.transaction(async (manager) => {
+      await this.aiRevisionService.increment(
+        manager,
+        userId,
+      );
+
       const hobbyRecordRepository =
         manager.getRepository(HobbyRecord);
 
@@ -284,6 +299,11 @@ export class HobbyRecordService {
 
   async deleteHobbyRecord(userId: number, recordId: number) {
     return AppDataSource.transaction(async (manager) => {
+      await this.aiRevisionService.increment(
+        manager,
+        userId,
+      );
+
       const hobbyRecordRepository =
         manager.getRepository(HobbyRecord);
 

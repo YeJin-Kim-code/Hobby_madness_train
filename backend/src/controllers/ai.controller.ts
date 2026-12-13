@@ -1,3 +1,8 @@
+import { AiProviderError } from "../services/ai-provider.error";
+import { AiExecutionError } from "../services/ai-execution-coordinator";
+import { AiSummaryCacheError } from "../services/ai-post-summary-cache.service";
+import { AiAnalysisCacheError } from "../services/ai-hobby-analysis-cache.service";
+
 import { AppError } from "../errors/AppError";
 import { ErrorCode } from "../errors/ErrorCode";
 
@@ -43,7 +48,7 @@ export const summarizePost = async (
       res.locals.validated?.params as AiSummaryParams | undefined,
     );
 
-    const summary = await aiService.summarizePost(params.postId);
+    const summary = await aiService.summarizePost(req.user.userId, params.postId);
 
     return res.status(200).json({
       message: "AI 게시글 요약 성공",
@@ -90,44 +95,106 @@ function normalizeAiError(error: unknown): unknown {
     return error;
   }
 
-  if (!(error instanceof Error)) {
+  if (
+    !(error instanceof AiProviderError) &&
+    !(error instanceof AiExecutionError) &&
+    !(error instanceof AiSummaryCacheError) &&
+    !(error instanceof AiAnalysisCacheError)
+  ) {
     return error;
   }
 
-  switch (error.message) {
-    case "POST_NOT_FOUND":
+  switch (error.code) {
+
+    case "AI_DISABLED":
       return new AppError(
-        404,
-        ErrorCode.POST_NOT_FOUND,
-        "게시글을 찾을 수 없습니다.",
+        503,
+        ErrorCode.AI_DISABLED,
+        "AI feature is disabled.",
       );
 
-    case "HOBBY_RECORD_NOT_FOUND":
+    case "AI_UNAVAILABLE":
       return new AppError(
-        404,
-        ErrorCode.HOBBY_RECORD_NOT_FOUND,
-        "분석할 취미 기록이 없습니다.",
+        503,
+        ErrorCode.AI_UNAVAILABLE,
+        "AI service is unavailable.",
       );
 
-    case "AI_SUMMARY_FAILED":
+    case "AI_BUSY":
+      return new AppError(
+        503,
+        ErrorCode.AI_BUSY,
+        "AI service is busy.",
+      );
+
+    case "AI_REQUEST_IN_PROGRESS":
+      return new AppError(
+        409,
+        ErrorCode.AI_REQUEST_IN_PROGRESS,
+        "An AI request is already in progress.",
+      );
+
+    case "AI_SOURCE_CHANGED":
+      return new AppError(
+        409,
+        ErrorCode.AI_SOURCE_CHANGED,
+        "Source data has changed. Please try again.",
+      );
+
+    case "AI_RATE_LIMIT_EXCEEDED":
+      return new AppError(
+        429,
+        ErrorCode.AI_RATE_LIMIT_EXCEEDED,
+        "Daily AI request limit exceeded.",
+      );
+
+    case "AI_TIMEOUT":
+      return new AppError(
+        504,
+        ErrorCode.AI_TIMEOUT,
+        "AI request timed out.",
+      );
+
+    case "AI_PROVIDER_ERROR":
       return new AppError(
         502,
-        ErrorCode.AI_SUMMARY_FAILED,
-        "AI 요약 생성에 실패했습니다.",
-      );
-
-    case "AI_ANALYSIS_FAILED":
-      return new AppError(
-        502,
-        ErrorCode.AI_ANALYSIS_FAILED,
-        "AI 취미 분석에 실패했습니다.",
+        ErrorCode.AI_PROVIDER_ERROR,
+        "AI provider request failed.",
       );
 
     case "AI_RESPONSE_FORMAT_INVALID":
       return new AppError(
         502,
         ErrorCode.AI_RESPONSE_FORMAT_INVALID,
-        "AI 응답 형식이 올바르지 않습니다.",
+        "AI provider response is invalid.",
+      );
+
+    case "AI_CANCELLED":
+      return new AppError(
+        503,
+        ErrorCode.AI_CANCELLED,
+        "AI request was cancelled.",
+      );
+
+    case "AI_LOCK_CLEANUP_FAILED":
+      return new AppError(
+        503,
+        ErrorCode.AI_LOCK_CLEANUP_FAILED,
+        "AI service is temporarily unavailable.",
+      );
+
+    case "POST_NOT_FOUND":
+      return new AppError(
+        404,
+        ErrorCode.POST_NOT_FOUND,
+        "Post not found.",
+      );
+
+    case "HOBBY_RECORD_NOT_FOUND":
+      return new AppError(
+        404,
+        ErrorCode.HOBBY_RECORD_NOT_FOUND,
+        "No hobby records available for analysis.",
       );
 
     default:
