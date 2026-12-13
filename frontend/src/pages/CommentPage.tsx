@@ -1,3 +1,4 @@
+import { useAuth } from "../auth/useAuth";
 import {
   useEffect,
   useState,
@@ -23,43 +24,6 @@ import {
   type Comment,
 } from "../api/comment";
 
-// ========================================
-// 현재 로그인 사용자 타입
-// ========================================
-
-interface CurrentUser {
-  id: number;
-  email: string;
-  nickname: string;
-}
-
-// ========================================
-// localStorage에서 로그인 사용자 가져오기
-// ========================================
-
-const getCurrentUser =
-  (): CurrentUser | null => {
-    const storedUser =
-      localStorage.getItem("user");
-
-    if (!storedUser) {
-      return null;
-    }
-
-    try {
-      return JSON.parse(
-        storedUser,
-      ) as CurrentUser;
-    } catch (error) {
-      console.error(
-        "사용자 정보 파싱 실패:",
-        error,
-      );
-
-      return null;
-    }
-  };
-
 function CommentPage() {
   const navigate =
     useNavigate();
@@ -78,8 +42,8 @@ function CommentPage() {
   // 현재 로그인 사용자
   // ========================================
 
-  const currentUser =
-    getCurrentUser();
+  const { state } = useAuth();
+  const currentUser = state.user;
 
   // ========================================
   // State
@@ -175,11 +139,8 @@ function CommentPage() {
           setComments(
             commentData,
           );
-        } catch (error) {
-          console.error(
-            "커뮤니티 상세 조회 실패:",
-            error,
-          );
+        } catch {
+          ;
 
           setError(
             "게시글을 불러오지 못했습니다.",
@@ -239,11 +200,8 @@ function CommentPage() {
         );
 
         setComment("");
-      } catch (error) {
-        console.error(
-          "댓글 작성 실패:",
-          error,
-        );
+      } catch {
+        ;
 
         alert(
           "댓글 작성에 실패했습니다.",
@@ -320,11 +278,8 @@ function CommentPage() {
         );
 
         setEditingContent("");
-      } catch (error) {
-        console.error(
-          "댓글 수정 실패:",
-          error,
-        );
+      } catch {
+        ;
 
         alert(
           "댓글 수정에 실패했습니다.",
@@ -364,11 +319,8 @@ function CommentPage() {
                 commentId,
             ),
         );
-      } catch (error) {
-        console.error(
-          "댓글 삭제 실패:",
-          error,
-        );
+      } catch {
+        ;
 
         alert(
           "댓글 삭제에 실패했습니다.",
@@ -401,11 +353,8 @@ function CommentPage() {
         );
 
         navigate("/posts");
-      } catch (error) {
-        console.error(
-          "게시글 삭제 실패:",
-          error,
-        );
+      } catch {
+        ;
 
         alert(
           "게시글 삭제에 실패했습니다.",

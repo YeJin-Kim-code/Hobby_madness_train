@@ -78,11 +78,8 @@ function RecordPage() {
         setRecords(recordData);
 
         setHobbies(hobbyData);
-      } catch (error) {
-        console.error(
-          "기록 페이지 조회 실패:",
-          error,
-        );
+      } catch {
+        ;
 
         setError(
           "기록을 불러오지 못했습니다.",
@@ -127,10 +124,7 @@ function RecordPage() {
         ...prevRecords,
       ]);
     } catch (error) {
-      console.error(
-        "기록 작성 실패:",
-        error,
-      );
+      ;
 
       setError(
         "기록을 저장하지 못했습니다.",

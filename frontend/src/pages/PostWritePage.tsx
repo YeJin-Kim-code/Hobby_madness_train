@@ -80,11 +80,8 @@ function PostWritePage() {
             await getHobbies();
 
           setHobbies(data);
-        } catch (error) {
-          console.error(
-            "취미 목록 조회 실패:",
-            error,
-          );
+        } catch {
+          ;
 
           setError(
             "취미 목록을 불러오지 못했습니다.",
@@ -147,11 +144,8 @@ function PostWritePage() {
          * 커뮤니티 목록으로 이동
          */
         navigate("/posts");
-      } catch (error) {
-        console.error(
-          "게시글 작성 실패:",
-          error,
-        );
+      } catch {
+        ;
 
         setError(
           "게시글 작성에 실패했습니다.",

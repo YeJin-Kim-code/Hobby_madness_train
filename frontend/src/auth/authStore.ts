@@ -1,3 +1,7 @@
+import { advanceAuthGeneration } from "./authGeneration";
+import { rejectRefreshQueue } from "./refreshQueue";
+import { AuthGenerationChangedError } from "./authGeneration";
+
 import type { AuthState, AuthUser } from "./auth.types";
 
 import {
@@ -62,6 +66,8 @@ export function setAuthenticated(
     });
 
     setAccessToken(token);
+    advanceAuthGeneration();
+    rejectRefreshQueue(new AuthGenerationChangedError());
 
     updateState({
         status: "authenticated",
@@ -70,6 +76,8 @@ export function setAuthenticated(
 }
 
 export function setUnauthenticated(): void {
+    advanceAuthGeneration();
+    rejectRefreshQueue(new AuthGenerationChangedError());
     clearAccessToken();
 
     updateState({
@@ -79,6 +87,8 @@ export function setUnauthenticated(): void {
 }
 
 export function setInitializing(): void {
+    advanceAuthGeneration();
+    rejectRefreshQueue(new AuthGenerationChangedError());
     clearAccessToken();
 
     updateState({

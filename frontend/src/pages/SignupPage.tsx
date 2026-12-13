@@ -54,26 +54,20 @@ function SignupPage() {
       setLoading(true);
 
       // 백엔드 POST /auth/signup 요청
-      const response = await signup({
+      await signup({
         email,
         password,
         nickname,
       });
 
-      console.log(
-        "회원가입 성공:",
-        response,
-      );
+
 
       alert("회원가입이 완료되었습니다.");
 
       // 회원가입 성공 → 로그인 페이지 이동
-      navigate("/login");
+      navigate("/login", { replace: true });
     } catch (error) {
-      console.error(
-        "회원가입 실패:",
-        error,
-      );
+
 
       // Axios에서 발생한 에러인지 확인
       if (axios.isAxiosError(error)) {

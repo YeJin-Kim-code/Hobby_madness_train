@@ -1,6 +1,10 @@
+import { useLogout } from "../../auth/useLogout";
+import { useAuth } from "../../auth/useAuth";
 import { NavLink } from "react-router-dom";
 
 function Navbar() {
+  const { isAuthenticated } = useAuth();
+  const { handleLogout, isLoggingOut, logoutError } = useLogout();
   const linkClass = ({
     isActive,
   }: {
@@ -9,6 +13,10 @@ function Navbar() {
     isActive
       ? "font-bold text-orange-500"
       : "text-gray-600 transition hover:text-orange-500";
+
+  if (!isAuthenticated) {
+    return null;
+  }
 
   return (
     <header className="border-b border-gray-200 bg-white">
@@ -82,7 +90,20 @@ function Navbar() {
             마이페이지
           </NavLink>
 
-        </nav>
+        <button
+    type="button"
+    onClick={handleLogout}
+    disabled={isLoggingOut}
+    className="font-semibold text-red-500 disabled:opacity-50"
+>
+    {isLoggingOut ? "로그아웃 중..." : "로그아웃"}
+</button>
+{logoutError && (
+    <p role="alert" className="text-sm text-red-500">
+        {logoutError}
+    </p>
+)}
+</nav>
 
       </div>
 

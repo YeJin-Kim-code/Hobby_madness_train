@@ -1,9 +1,9 @@
+import { useLogout } from "../auth/useLogout";
 import {
   useEffect,
   useState,
 } from "react";
 
-import { useNavigate } from "react-router-dom";
 
 import {
   getMyPage,
@@ -11,7 +11,6 @@ import {
 } from "../api/mypage";
 
 function MyPage() {
-  const navigate = useNavigate();
 
   const [myPage, setMyPage] =
     useState<MyPageData | null>(null);
@@ -38,8 +37,8 @@ function MyPage() {
         setMyPage(
           response.data,
         );
-      } catch (error) {
-        console.error(error);
+      } catch {
+        ;
 
         setError(
           "마이페이지 정보를 불러오지 못했습니다.",
@@ -66,17 +65,7 @@ function MyPage() {
   // 삭제 후 HomePage로 이동한다.
   //
 
-  const handleLogout = () => {
-    localStorage.removeItem(
-      "token",
-    );
-
-    localStorage.removeItem(
-      "user",
-    );
-
-    navigate("/");
-  };
+  const { handleLogout, isLoggingOut, logoutError } = useLogout();
 
   // ========================================
   // Loading
@@ -331,10 +320,16 @@ function MyPage() {
           <button
             type="button"
             onClick={handleLogout}
+            disabled={isLoggingOut}
             className="w-full rounded-2xl border border-red-200 px-5 py-4 font-semibold text-red-500 transition hover:bg-red-50"
           >
             로그아웃
           </button>
+{logoutError && (
+    <p role="alert" className="text-sm text-red-500">
+        {logoutError}
+    </p>
+)}
 
         </section>
 

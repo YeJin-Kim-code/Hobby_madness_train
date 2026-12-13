@@ -140,11 +140,8 @@ function PostEditPage() {
           setContent(
             postData.content,
           );
-        } catch (error) {
-          console.error(
-            "게시글 수정 데이터 조회 실패:",
-            error,
-          );
+        } catch {
+          ;
 
           setError(
             "게시글 정보를 불러오지 못했습니다.",
@@ -216,11 +213,8 @@ function PostEditPage() {
         navigate(
           `/posts/${numericPostId}/comments`,
         );
-      } catch (error) {
-        console.error(
-          "게시글 수정 실패:",
-          error,
-        );
+      } catch {
+        ;
 
         setError(
           "게시글 수정에 실패했습니다.",

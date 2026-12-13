@@ -59,11 +59,8 @@ function HobbyPage() {
           await getHobbies();
 
         setHobbies(data);
-      } catch (error) {
-        console.error(
-          "Hobby API 오류:",
-          error,
-        );
+      } catch {
+        ;
 
         setError(
           "취미 목록을 불러오지 못했습니다.",
@@ -130,11 +127,8 @@ function HobbyPage() {
                 : currentHobby,
           ),
       );
-    } catch (error) {
-      console.error(
-        "취미 선택 변경 오류:",
-        error,
-      );
+    } catch {
+      ;
 
       setError(
         "취미 선택 상태를 변경하지 못했습니다.",

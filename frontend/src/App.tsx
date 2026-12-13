@@ -1,3 +1,4 @@
+import { ProtectedRoute } from "./auth/ProtectedRoute";
 import {
   Routes,
   Route,
@@ -61,7 +62,8 @@ function App() {
           구조로 표시된다.
       ======================================== */}
 
-      <Route element={<Layout />}>
+      <Route element={<ProtectedRoute />}>
+        <Route element={<Layout />}>
 
         <Route
           path="/dashboard"
@@ -119,6 +121,7 @@ function App() {
           element={<MyPage />}
         />
 
+        </Route>
       </Route>
 
     </Routes>

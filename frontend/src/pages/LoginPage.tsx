@@ -1,15 +1,28 @@
+import { publishAuthEvent } from "../auth/authChannel";
+import { useAuth } from "../auth/useAuth";
+import { runSynchronizedAuth } from "../auth/authSyncPolicy";
+import {
+  getAuthGeneration,
+  assertAuthGeneration,
+} from "../auth/authGeneration";
+
+import { useLocation } from "react-router-dom";
+import { getReturnLocation } from "../auth/returnLocation";
+
 import { useState } from "react";
 import {
   Link,
   useNavigate,
 } from "react-router-dom";
 
-import axios from "axios";
+import { getLoginFailureMessage } from "../auth/loginFailure";
 
 import { login } from "../api/auth";
 
 function LoginPage() {
   const navigate = useNavigate();
+    const location = useLocation();
+  const { setAuthenticated } = useAuth();
 
   // ===============================
   // 로그인 입력값
@@ -49,64 +62,36 @@ function LoginPage() {
 
       // 백엔드
       // POST /auth/login
-      const response = await login({
-        email,
-        password,
+      await runSynchronizedAuth(async () => {
+        const generation = getAuthGeneration();
+
+        const response = await login({
+          email,
+          password,
+        });
+
+        assertAuthGeneration(generation);
+
+        setAuthenticated(
+          response.data.user,
+          response.data.accessToken,
+        );
+
+        try {
+          publishAuthEvent("login");
+        } catch {
+          // Local login succeeded; notification failed.
+        }
       });
 
-      console.log(
-        "로그인 성공:",
-        response,
+      navigate(
+        getReturnLocation(location.state),
+        { replace: true },
       );
-
-      // 백엔드 응답 구조:
-      //
-      // {
-      //   message: "로그인 성공",
-      //   data: {
-      //     accessToken: "...",
-      //     user: {...}
-      //   }
-      // }
-
-      const accessToken =
-        response.data.accessToken;
-
-      // JWT 저장
-      localStorage.setItem(
-        "token",
-        accessToken,
+    } catch (error: unknown) {
+      setErrorMessage(
+        getLoginFailureMessage(error),
       );
-
-      // 사용자 정보도 저장
-      localStorage.setItem(
-        "user",
-        JSON.stringify(
-          response.data.user,
-        ),
-      );
-
-      // 로그인 완료 후 Dashboard 이동
-      navigate("/dashboard");
-    } catch (error) {
-      console.error(
-        "로그인 실패:",
-        error,
-      );
-
-      if (axios.isAxiosError(error)) {
-        const message =
-          error.response?.data?.message;
-
-        setErrorMessage(
-          message ??
-            "로그인에 실패했습니다.",
-        );
-      } else {
-        setErrorMessage(
-          "알 수 없는 오류가 발생했습니다.",
-        );
-      }
     } finally {
       setLoading(false);
     }
@@ -191,7 +176,7 @@ function LoginPage() {
           {/* 서버 에러 */}
 
           {errorMessage && (
-            <p className="text-sm font-medium text-red-500">
+            <p role="alert" className="text-sm font-medium text-red-500">
               {errorMessage}
             </p>
           )}
