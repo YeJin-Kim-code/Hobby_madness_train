@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useRef,
   useState,
 } from "react";
 
@@ -16,7 +17,12 @@ import {
   createPost,
 } from "../api/post";
 
+import { useIdempotentMutation } from "../hooks/useIdempotentMutation";
+import { getMutationErrorMessage } from "../api/mutationError";
+
 function PostWritePage() {
+  const postMutation = useIdempotentMutation();
+  const inFlight = useRef(false);
   const navigate =
     useNavigate();
 
@@ -102,6 +108,10 @@ function PostWritePage() {
     ) => {
       event.preventDefault();
 
+      if (inFlight.current || postMutation.isSubmitting) {
+        return;
+      }
+
       const numericHobbyId =
         Number(hobbyId);
 
@@ -124,33 +134,38 @@ function PostWritePage() {
       }
 
       try {
+        inFlight.current = true;
         setLoading(true);
 
         setError("");
 
-        await createPost({
-          hobbyId:
-            numericHobbyId,
-
-          title:
-            trimmedTitle,
-
-          content:
-            trimmedContent,
-        });
+        await postMutation.submit(
+          "POST_CREATE",
+          {
+            hobbyId: numericHobbyId,
+            title: trimmedTitle,
+            content: trimmedContent,
+          },
+          (key, snapshot) =>
+            createPost(
+              snapshot as unknown as {
+                hobbyId: number;
+                title: string;
+                content: string;
+              },
+              key,
+            ),
+        );
 
         /*
          * 작성 성공 후
          * 커뮤니티 목록으로 이동
          */
         navigate("/posts");
-      } catch {
-        ;
-
-        setError(
-          "게시글 작성에 실패했습니다.",
-        );
+      } catch (error) {
+        setError(getMutationErrorMessage(error));
       } finally {
+        inFlight.current = false;
         setLoading(false);
       }
     };
@@ -200,6 +215,7 @@ function PostWritePage() {
 
             <select
               id="hobby"
+              disabled={loading || postMutation.isSubmitting}
               value={hobbyId}
               onChange={(
                 event,
@@ -248,6 +264,7 @@ function PostWritePage() {
 
             <input
               id="title"
+              disabled={loading || postMutation.isSubmitting}
               type="text"
               value={title}
               onChange={(
@@ -277,6 +294,7 @@ function PostWritePage() {
 
             <textarea
               id="content"
+              disabled={loading || postMutation.isSubmitting}
               value={content}
               onChange={(
                 event,
@@ -307,6 +325,7 @@ function PostWritePage() {
 
             <button
               type="button"
+              disabled={loading || postMutation.isSubmitting}
               onClick={() =>
                 navigate(
                   "/posts",
@@ -319,9 +338,7 @@ function PostWritePage() {
 
             <button
               type="submit"
-              disabled={
-                loading
-              }
+              disabled={loading || postMutation.isSubmitting}
               className="rounded-xl bg-orange-500 px-5 py-3 font-semibold text-white transition hover:bg-orange-600 disabled:cursor-not-allowed disabled:bg-gray-300"
             >
               {loading

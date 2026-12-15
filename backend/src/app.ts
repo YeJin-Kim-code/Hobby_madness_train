@@ -76,6 +76,7 @@ app.use(
     allowedHeaders: [
       "Content-Type",
       "Authorization",
+      "Idempotency-Key",
     ],
     optionsSuccessStatus: 204,
   })

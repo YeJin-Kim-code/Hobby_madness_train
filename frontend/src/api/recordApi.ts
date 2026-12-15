@@ -1,4 +1,5 @@
 import api from "./client";
+import { withIdempotencyKey } from "./idempotencyConfig";
 
 /*
  * 기록에 포함되는 취미 정보
@@ -125,11 +126,13 @@ export const getRecordById = async (
  */
 export const createRecord = async (
   data: CreateRecordRequest,
+  idempotencyKey: string,
 ): Promise<HobbyRecord> => {
   const response =
     await api.post<RecordResponse>(
       "/hobby-records",
       data,
+      withIdempotencyKey(idempotencyKey),
     );
 
   return response.data.data;
@@ -143,11 +146,13 @@ export const createRecord = async (
 export const updateRecord = async (
   recordId: number,
   data: UpdateRecordRequest,
+  idempotencyKey: string,
 ): Promise<HobbyRecord> => {
   const response =
     await api.patch<RecordResponse>(
       `/hobby-records/${recordId}`,
       data,
+      withIdempotencyKey(idempotencyKey),
     );
 
   return response.data.data;
@@ -160,10 +165,12 @@ export const updateRecord = async (
  */
 export const deleteRecord = async (
   recordId: number,
+  idempotencyKey: string,
 ): Promise<number> => {
   const response =
     await api.delete<DeleteRecordResponse>(
       `/hobby-records/${recordId}`,
+      withIdempotencyKey(idempotencyKey),
     );
 
   return response.data.data.id;

@@ -1,3 +1,4 @@
+import type { EntityManager } from "typeorm";
 import { AppError } from "../errors/AppError";
 import { ErrorCode } from "../errors/ErrorCode";
 
@@ -20,8 +21,11 @@ export class HobbyRecordService {
   private hobbyRepository = AppDataSource.getRepository(Hobby);
   private stampRepository = AppDataSource.getRepository(Stamp);
 
-  async createHobbyRecord(createHobbyRecordDto: CreateHobbyRecordDto) {
-    return AppDataSource.transaction(async (manager) => {
+  async createHobbyRecord(
+    createHobbyRecordDto: CreateHobbyRecordDto,
+    transactionManager?: EntityManager,
+  ) {
+    const operation = async (manager: EntityManager) => {
       const userRepository = manager.getRepository(User);
       const hobbyRepository = manager.getRepository(Hobby);
       const hobbyRecordRepository = manager.getRepository(HobbyRecord);
@@ -91,7 +95,17 @@ export class HobbyRecordService {
         createdAt: savedRecord.createdAt,
         updatedAt: savedRecord.updatedAt,
       };
-    });
+    };
+
+    if (transactionManager) {
+      if (!transactionManager.queryRunner?.isTransactionActive) {
+        throw new Error("An active transaction is required.");
+      }
+
+      return operation(transactionManager);
+    }
+
+    return AppDataSource.transaction(operation);
   }
 
   async getHobbyRecords(userId: number) {
@@ -187,9 +201,10 @@ export class HobbyRecordService {
   async updateHobbyRecord(
     userId: number,
     recordId: number,
-    updateHobbyRecordDto: UpdateHobbyRecordDto
+    updateHobbyRecordDto: UpdateHobbyRecordDto,
+    transactionManager?: EntityManager,
   ) {
-    return AppDataSource.transaction(async (manager) => {
+    const operation = async (manager: EntityManager) => {
       await this.aiRevisionService.increment(
         manager,
         userId,
@@ -294,11 +309,25 @@ export class HobbyRecordService {
         createdAt: record.createdAt,
         updatedAt: record.updatedAt,
       };
-    });
+    };
+
+    if (transactionManager) {
+      if (!transactionManager.queryRunner?.isTransactionActive) {
+        throw new Error("An active transaction is required.");
+      }
+
+      return operation(transactionManager);
+    }
+
+    return AppDataSource.transaction(operation);
   }
 
-  async deleteHobbyRecord(userId: number, recordId: number) {
-    return AppDataSource.transaction(async (manager) => {
+  async deleteHobbyRecord(
+    userId: number,
+    recordId: number,
+    transactionManager?: EntityManager,
+  ) {
+    const operation = async (manager: EntityManager) => {
       await this.aiRevisionService.increment(
         manager,
         userId,
@@ -344,6 +373,16 @@ export class HobbyRecordService {
       return {
         id: deletedRecordId,
       };
-    });
+    };
+
+    if (transactionManager) {
+      if (!transactionManager.queryRunner?.isTransactionActive) {
+        throw new Error("An active transaction is required.");
+      }
+
+      return operation(transactionManager);
+    }
+
+    return AppDataSource.transaction(operation);
   }
 }

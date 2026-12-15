@@ -1,3 +1,8 @@
+import { AppDataSource } from "../config/data-source";
+import { executeIdempotentRequest } from "../services/idempotency-executor.service";
+import { IdempotencyApiScope } from "../utils/idempotency-scope";
+import { readIdempotencyKey } from "../utils/idempotency-header";
+
 import type { Response, NextFunction } from "express";
 
 import { AppError } from "../errors/AppError";
@@ -46,15 +51,41 @@ export const createHobbyRecord = async (
       res.locals.validated?.body as CreateHobbyRecordBody | undefined,
     );
 
-    const hobbyRecord = await hobbyRecordService.createHobbyRecord({
-      ...body,
-      userId: req.user.userId,
-    });
+    const result = await executeIdempotentRequest(
+      AppDataSource.manager,
+      {
+        context: {
+          userId: req.user.userId,
+          apiScope: IdempotencyApiScope.HOBBY_RECORD_CREATE,
+          key: readIdempotencyKey(req),
+          method: req.method,
+          params: {},
+          query: {},
+          body,
+        },
 
-    return res.status(201).json({
-      message: "기록 작성 성공",
-      data: hobbyRecord,
-    });
+        async operation(manager, context) {
+          const hobbyRecord =
+            await hobbyRecordService.createHobbyRecord(
+              {
+                ...(context.body as CreateHobbyRecordBody),
+                userId: context.userId,
+              },
+              manager,
+            );
+
+          return {
+            statusCode: 201,
+            body: {
+              message: "기록 작성 성공",
+              data: hobbyRecord,
+            },
+          };
+        },
+      },
+    );
+
+    return res.status(result.statusCode).json(result.body);
   } catch (error) {
     next(error);
   }
@@ -177,16 +208,40 @@ export const updateHobbyRecord = async (
       updateDto.goalAchieved = body.goalAchieved;
     }
 
-    const hobbyRecord = await hobbyRecordService.updateHobbyRecord(
-      req.user.userId,
-      params.id,
-      updateDto,
+    const result = await executeIdempotentRequest(
+      AppDataSource.manager,
+      {
+        context: {
+          userId: req.user.userId,
+          apiScope: IdempotencyApiScope.HOBBY_RECORD_UPDATE,
+          key: readIdempotencyKey(req),
+          method: req.method,
+          params,
+          query: {},
+          body: updateDto,
+        },
+
+        async operation(manager, context) {
+          const hobbyRecord =
+            await hobbyRecordService.updateHobbyRecord(
+              context.userId,
+              (context.params as HobbyRecordIdParams).id,
+              context.body as UpdateHobbyRecordDto,
+              manager,
+            );
+
+          return {
+            statusCode: 200,
+            body: {
+              message: "기록 수정 성공",
+              data: hobbyRecord,
+            },
+          };
+        },
+      },
     );
 
-    return res.status(200).json({
-      message: "기록 수정 성공",
-      data: hobbyRecord,
-    });
+    return res.status(result.statusCode).json(result.body);
   } catch (error) {
     next(error);
   }
@@ -207,15 +262,39 @@ export const deleteHobbyRecord = async (
       res.locals.validated?.params as HobbyRecordIdParams | undefined,
     );
 
-    const deletedRecord = await hobbyRecordService.deleteHobbyRecord(
-      req.user.userId,
-      params.id,
+    const result = await executeIdempotentRequest(
+      AppDataSource.manager,
+      {
+        context: {
+          userId: req.user.userId,
+          apiScope: IdempotencyApiScope.HOBBY_RECORD_DELETE,
+          key: readIdempotencyKey(req),
+          method: req.method,
+          params,
+          query: {},
+          body: {},
+        },
+
+        async operation(manager, context) {
+          const deletedRecord =
+            await hobbyRecordService.deleteHobbyRecord(
+              context.userId,
+              (context.params as HobbyRecordIdParams).id,
+              manager,
+            );
+
+          return {
+            statusCode: 200,
+            body: {
+              message: "기록 삭제 성공",
+              data: deletedRecord,
+            },
+          };
+        },
+      },
     );
 
-    return res.status(200).json({
-      message: "기록 삭제 성공",
-      data: deletedRecord,
-    });
+    return res.status(result.statusCode).json(result.body);
   } catch (error) {
     next(error);
   }

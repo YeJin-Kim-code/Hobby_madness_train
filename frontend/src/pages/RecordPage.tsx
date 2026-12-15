@@ -24,7 +24,11 @@ import type {
   Hobby,
 } from "../api/hobby";
 
+import { useIdempotentMutation } from "../hooks/useIdempotentMutation";
+import { getMutationErrorMessage } from "../api/mutationError";
+
 function RecordPage() {
+  const recordMutation = useIdempotentMutation();
   /*
    * 서버에서 받아온 실제 기록
    */
@@ -110,7 +114,21 @@ function RecordPage() {
       setError("");
 
       const createdRecord =
-        await createRecord(newRecord);
+        await recordMutation.submit(
+          "HOBBY_RECORD_CREATE",
+          {
+            hobbyId: newRecord.hobbyId,
+            title: newRecord.title,
+            content: newRecord.content,
+            activityDate: newRecord.activityDate,
+            goalAchieved: newRecord.goalAchieved,
+          },
+          (key, snapshot) =>
+            createRecord(
+              snapshot as unknown as CreateRecordRequest,
+              key,
+            ),
+        );
 
       /*
        * 새로 생성된 기록을
@@ -121,14 +139,12 @@ function RecordPage() {
        */
       setRecords((prevRecords) => [
         createdRecord,
-        ...prevRecords,
+        ...prevRecords.filter(
+          record => record.id !== createdRecord.id,
+        ),
       ]);
     } catch (error) {
-      ;
-
-      setError(
-        "기록을 저장하지 못했습니다.",
-      );
+      setError(getMutationErrorMessage(error));
 
       /*
        * RecordForm이 실패 사실을
@@ -169,6 +185,7 @@ function RecordPage() {
           <section>
             <RecordForm
               hobbies={hobbies}
+              mutationSubmitting={recordMutation.isSubmitting}
               onAddRecord={
                 handleAddRecord
               }

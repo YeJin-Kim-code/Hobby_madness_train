@@ -1,3 +1,4 @@
+import type { EntityManager } from "typeorm";
 import { AppError } from "../errors/AppError";
 import { ErrorCode } from "../errors/ErrorCode";
 
@@ -110,7 +111,13 @@ export const createPost = async (
   hobbyId: number,
   title: string,
   content: string,
+  transactionManager?: EntityManager,
 ) => {
+  const operation = async (manager: EntityManager) => {
+    const userRepository = manager.getRepository(User);
+    const hobbyRepository = manager.getRepository(Hobby);
+    const postRepository = manager.getRepository(Post);
+
   const user = await userRepository.findOne({
     where: { id: userId },
   });
@@ -138,6 +145,17 @@ export const createPost = async (
   const savedPost = await postRepository.save(post);
 
   return toPostResponse(savedPost);
+  };
+
+  if (transactionManager) {
+    if (!transactionManager.queryRunner?.isTransactionActive) {
+      throw new Error("An active transaction is required.");
+    }
+
+    return operation(transactionManager);
+  }
+
+  return AppDataSource.transaction(operation);
 };
 
 // ========================================
@@ -149,9 +167,15 @@ export const updatePost = async (
   title: string,
   content: string,
   hobbyId: number,
+  transactionManager?: EntityManager,
 ) => {
+  const operation = async (manager: EntityManager) => {
+    const postRepository = manager.getRepository(Post);
+    const hobbyRepository = manager.getRepository(Hobby);
+
   const post = await postRepository.findOne({
     where: { id: postId },
+    lock: { mode: "pessimistic_write" },
 
     relations: {
       user: true,
@@ -182,18 +206,53 @@ export const updatePost = async (
 
   // 게시글 내용이 수정되면 기존 AI 요약은 무효화
   post.aiSummary = null;
+  post.aiSummarySourceHash = null;
+  post.aiSummaryCacheHash = null;
+  post.aiSummaryModel = null;
+  post.aiSummaryGeneratedAt = null;
+  post.aiSummaryExpiresAt = null;
 
   const savedPost = await postRepository.save(post);
 
-  return toPostResponse(savedPost);
+  const response = toPostResponse(savedPost);
+
+  const {
+    aiSummarySourceHash,
+    aiSummaryCacheHash,
+    aiSummaryModel,
+    aiSummaryGeneratedAt,
+    aiSummaryExpiresAt,
+    ...publicResponse
+  } = response;
+
+  return publicResponse;
+  };
+
+  if (transactionManager) {
+    if (!transactionManager.queryRunner?.isTransactionActive) {
+      throw new Error("An active transaction is required.");
+    }
+
+    return operation(transactionManager);
+  }
+
+  return AppDataSource.transaction(operation);
 };
 
 // ========================================
 // 게시글 삭제
 // ========================================
-export const deletePost = async (userId: number, postId: number) => {
+export const deletePost = async (
+  userId: number,
+  postId: number,
+  transactionManager?: EntityManager,
+) => {
+  const operation = async (manager: EntityManager) => {
+    const postRepository = manager.getRepository(Post);
+
   const post = await postRepository.findOne({
     where: { id: postId },
+    lock: { mode: "pessimistic_write" },
 
     relations: {
       user: true,
@@ -210,4 +269,15 @@ export const deletePost = async (userId: number, postId: number) => {
   }
 
   await postRepository.remove(post);
+  };
+
+  if (transactionManager) {
+    if (!transactionManager.queryRunner?.isTransactionActive) {
+      throw new Error("An active transaction is required.");
+    }
+
+    return operation(transactionManager);
+  }
+
+  return AppDataSource.transaction(operation);
 };

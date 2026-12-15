@@ -1,3 +1,8 @@
+import { AppDataSource } from "../config/data-source";
+import { executeIdempotentRequest } from "../services/idempotency-executor.service";
+import { IdempotencyApiScope } from "../utils/idempotency-scope";
+import { readIdempotencyKey } from "../utils/idempotency-header";
+
 import type { Request, Response, NextFunction } from "express";
 
 import { AppError } from "../errors/AppError";
@@ -91,17 +96,42 @@ export const createPost = async (
       res.locals.validated?.body as CreatePostBody | undefined,
     );
 
-    const post = await postService.createPost(
-      user.userId,
-      body.hobbyId,
-      body.title,
-      body.content,
+    const result = await executeIdempotentRequest(
+      AppDataSource.manager,
+      {
+        context: {
+          userId: user.userId,
+          apiScope: IdempotencyApiScope.POST_CREATE,
+          key: readIdempotencyKey(req),
+          method: req.method,
+          params: {},
+          query: {},
+          body,
+        },
+
+        async operation(manager, context) {
+          const input = context.body as CreatePostBody;
+
+          const post = await postService.createPost(
+            context.userId,
+            input.hobbyId,
+            input.title,
+            input.content,
+            manager,
+          );
+
+          return {
+            statusCode: 201,
+            body: {
+              message: "게시글 작성 성공",
+              data: post,
+            },
+          };
+        },
+      },
     );
 
-    return res.status(201).json({
-      message: "게시글 작성 성공",
-      data: post,
-    });
+    return res.status(result.statusCode).json(result.body);
   } catch (error) {
     next(error);
   }
@@ -130,18 +160,43 @@ export const updatePost = async (
       res.locals.validated?.body as UpdatePostBody | undefined,
     );
 
-    const post = await postService.updatePost(
-      user.userId,
-      params.id,
-      body.title,
-      body.content,
-      body.hobbyId,
+    const result = await executeIdempotentRequest(
+      AppDataSource.manager,
+      {
+        context: {
+          userId: user.userId,
+          apiScope: IdempotencyApiScope.POST_UPDATE,
+          key: readIdempotencyKey(req),
+          method: req.method,
+          params,
+          query: {},
+          body,
+        },
+
+        async operation(manager, context) {
+          const input = context.body as UpdatePostBody;
+
+          const post = await postService.updatePost(
+            context.userId,
+            (context.params as PostIdParams).id,
+            input.title,
+            input.content,
+            input.hobbyId,
+            manager,
+          );
+
+          return {
+            statusCode: 200,
+            body: {
+              message: "게시글 수정 성공",
+              data: post,
+            },
+          };
+        },
+      },
     );
 
-    return res.status(200).json({
-      message: "게시글 수정 성공",
-      data: post,
-    });
+    return res.status(result.statusCode).json(result.body);
   } catch (error) {
     next(error);
   }
@@ -166,11 +221,37 @@ export const deletePost = async (
       res.locals.validated?.params as PostIdParams | undefined,
     );
 
-    await postService.deletePost(user.userId, params.id);
+    const result = await executeIdempotentRequest(
+      AppDataSource.manager,
+      {
+        context: {
+          userId: user.userId,
+          apiScope: IdempotencyApiScope.POST_DELETE,
+          key: readIdempotencyKey(req),
+          method: req.method,
+          params,
+          query: {},
+          body: {},
+        },
 
-    return res.status(200).json({
-      message: "게시글 삭제 성공",
-    });
+        async operation(manager, context) {
+          await postService.deletePost(
+            context.userId,
+            (context.params as PostIdParams).id,
+            manager,
+          );
+
+          return {
+            statusCode: 200,
+            body: {
+              message: "게시글 삭제 성공",
+            },
+          };
+        },
+      },
+    );
+
+    return res.status(result.statusCode).json(result.body);
   } catch (error) {
     next(error);
   }

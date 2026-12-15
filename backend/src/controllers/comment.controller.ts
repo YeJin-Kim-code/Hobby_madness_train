@@ -1,3 +1,8 @@
+import { AppDataSource } from "../config/data-source";
+import { executeIdempotentRequest } from "../services/idempotency-executor.service";
+import { IdempotencyApiScope } from "../utils/idempotency-scope";
+import { readIdempotencyKey } from "../utils/idempotency-header";
+
 import type { Request, Response, NextFunction } from "express";
 
 import { AppError } from "../errors/AppError";
@@ -54,16 +59,39 @@ export const createComment = async (
       res.locals.validated?.body as CreateCommentBody | undefined,
     );
 
-    const comment = await commentService.createComment(
-      user.userId,
-      params.postId,
-      body.content,
+    const result = await executeIdempotentRequest(
+      AppDataSource.manager,
+      {
+        context: {
+          userId: user.userId,
+          apiScope: IdempotencyApiScope.COMMENT_CREATE,
+          key: readIdempotencyKey(req),
+          method: req.method,
+          params,
+          query: {},
+          body,
+        },
+
+        async operation(manager, context) {
+          const comment = await commentService.createComment(
+            context.userId,
+            (context.params as CommentPostIdParams).postId,
+            (context.body as CreateCommentBody).content,
+            manager,
+          );
+
+          return {
+            statusCode: 201,
+            body: {
+              message: "댓글 작성 성공",
+              data: comment,
+            },
+          };
+        },
+      },
     );
 
-    return res.status(201).json({
-      message: "댓글 작성 성공",
-      data: comment,
-    });
+    return res.status(result.statusCode).json(result.body);
   } catch (error) {
     next(error);
   }
@@ -118,16 +146,39 @@ export const updateComment = async (
       res.locals.validated?.body as UpdateCommentBody | undefined,
     );
 
-    const comment = await commentService.updateComment(
-      user.userId,
-      params.id,
-      body.content,
+    const result = await executeIdempotentRequest(
+      AppDataSource.manager,
+      {
+        context: {
+          userId: user.userId,
+          apiScope: IdempotencyApiScope.COMMENT_UPDATE,
+          key: readIdempotencyKey(req),
+          method: req.method,
+          params,
+          query: {},
+          body,
+        },
+
+        async operation(manager, context) {
+          const comment = await commentService.updateComment(
+            context.userId,
+            (context.params as CommentIdParams).id,
+            (context.body as UpdateCommentBody).content,
+            manager,
+          );
+
+          return {
+            statusCode: 200,
+            body: {
+              message: "댓글 수정 성공",
+              data: comment,
+            },
+          };
+        },
+      },
     );
 
-    return res.status(200).json({
-      message: "댓글 수정 성공",
-      data: comment,
-    });
+    return res.status(result.statusCode).json(result.body);
   } catch (error) {
     next(error);
   }
@@ -153,11 +204,37 @@ export const deleteComment = async (
       res.locals.validated?.params as CommentIdParams | undefined,
     );
 
-    await commentService.deleteComment(user.userId, params.id);
+    const result = await executeIdempotentRequest(
+      AppDataSource.manager,
+      {
+        context: {
+          userId: user.userId,
+          apiScope: IdempotencyApiScope.COMMENT_DELETE,
+          key: readIdempotencyKey(req),
+          method: req.method,
+          params,
+          query: {},
+          body: {},
+        },
 
-    return res.status(200).json({
-      message: "댓글 삭제 성공",
-    });
+        async operation(manager, context) {
+          await commentService.deleteComment(
+            context.userId,
+            (context.params as CommentIdParams).id,
+            manager,
+          );
+
+          return {
+            statusCode: 200,
+            body: {
+              message: "댓글 삭제 성공",
+            },
+          };
+        },
+      },
+    );
+
+    return res.status(result.statusCode).json(result.body);
   } catch (error) {
     next(error);
   }

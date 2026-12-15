@@ -1,3 +1,4 @@
+import type { EntityManager } from "typeorm";
 import { AppError } from "../errors/AppError";
 import { ErrorCode } from "../errors/ErrorCode";
 
@@ -32,7 +33,13 @@ export const createComment = async (
   userId: number,
   postId: number,
   content: string,
+  transactionManager?: EntityManager,
 ) => {
+  const operation = async (manager: EntityManager) => {
+    const userRepository = manager.getRepository(User);
+    const postRepository = manager.getRepository(Post);
+    const commentRepository = manager.getRepository(Comment);
+
   const user = await userRepository.findOne({
     where: { id: userId },
   });
@@ -58,6 +65,17 @@ export const createComment = async (
   const savedComment = await commentRepository.save(comment);
 
   return toCommentResponse(savedComment);
+  };
+
+  if (transactionManager) {
+    if (!transactionManager.queryRunner?.isTransactionActive) {
+      throw new Error("An active transaction is required.");
+    }
+
+    return operation(transactionManager);
+  }
+
+  return AppDataSource.transaction(operation);
 };
 
 // ========================================
@@ -98,11 +116,16 @@ export const updateComment = async (
   userId: number,
   commentId: number,
   content: string,
+  transactionManager?: EntityManager,
 ) => {
+  const operation = async (manager: EntityManager) => {
+    const commentRepository = manager.getRepository(Comment);
+
   const comment = await commentRepository.findOne({
     where: {
       id: commentId,
     },
+    lock: { mode: "pessimistic_write" },
 
     relations: {
       user: true,
@@ -123,16 +146,35 @@ export const updateComment = async (
   const savedComment = await commentRepository.save(comment);
 
   return toCommentResponse(savedComment);
+  };
+
+  if (transactionManager) {
+    if (!transactionManager.queryRunner?.isTransactionActive) {
+      throw new Error("An active transaction is required.");
+    }
+
+    return operation(transactionManager);
+  }
+
+  return AppDataSource.transaction(operation);
 };
 
 // ========================================
 // 댓글 삭제
 // ========================================
-export const deleteComment = async (userId: number, commentId: number) => {
+export const deleteComment = async (
+  userId: number,
+  commentId: number,
+  transactionManager?: EntityManager,
+) => {
+  const operation = async (manager: EntityManager) => {
+    const commentRepository = manager.getRepository(Comment);
+
   const comment = await commentRepository.findOne({
     where: {
       id: commentId,
     },
+    lock: { mode: "pessimistic_write" },
 
     relations: {
       user: true,
@@ -149,4 +191,15 @@ export const deleteComment = async (userId: number, commentId: number) => {
   }
 
   await commentRepository.remove(comment);
+  };
+
+  if (transactionManager) {
+    if (!transactionManager.queryRunner?.isTransactionActive) {
+      throw new Error("An active transaction is required.");
+    }
+
+    return operation(transactionManager);
+  }
+
+  return AppDataSource.transaction(operation);
 };

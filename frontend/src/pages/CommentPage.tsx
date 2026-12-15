@@ -1,6 +1,7 @@
 import { useAuth } from "../auth/useAuth";
 import {
   useEffect,
+  useRef,
   useState,
 } from "react";
 
@@ -24,7 +25,29 @@ import {
   type Comment,
 } from "../api/comment";
 
+import { useIdempotentMutation } from "../hooks/useIdempotentMutation";
+import { getMutationErrorMessage } from "../api/mutationError";
+
 function CommentPage() {
+  const createMutation = useIdempotentMutation();
+  const updateMutation = useIdempotentMutation();
+  const deleteCommentMutation = useIdempotentMutation();
+  const deletePostMutation = useIdempotentMutation();
+
+  const deleteInFlight = useRef(false);
+
+  const createInFlight = useRef(false);
+  const updateInFlight = useRef(false);
+
+  const commentMutationBusy =
+    createMutation.isSubmitting ||
+    updateMutation.isSubmitting ||
+    deleteCommentMutation.isSubmitting ||
+    deletePostMutation.isSubmitting;
+
+  const deletePending =
+    deleteCommentMutation.hasPendingOperation ||
+    deletePostMutation.hasPendingOperation;
   const navigate =
     useNavigate();
 
@@ -166,6 +189,19 @@ function CommentPage() {
     ) => {
       event.preventDefault();
 
+      if (
+        createInFlight.current ||
+        updateInFlight.current ||
+        deleteInFlight.current ||
+        deletePending ||
+        commentMutationBusy ||
+        loading ||
+        !Number.isSafeInteger(numericPostId) ||
+        numericPostId <= 0
+      ) {
+        return;
+      }
+
       const trimmedComment =
         comment.trim();
 
@@ -184,28 +220,45 @@ function CommentPage() {
       }
 
       try {
+        createInFlight.current = true;
+
         const newComment =
-          await createComment(
-            numericPostId,
-            trimmedComment,
+          await createMutation.submit(
+            "COMMENT_CREATE",
+            {
+              postId: numericPostId,
+              content: trimmedComment,
+            },
+            (key, snapshot) => {
+              const data = snapshot as unknown as {
+                postId: number;
+                content: string;
+              };
+
+              return createComment(
+                data.postId,
+                data.content,
+                key,
+              );
+            },
           );
 
         setComments(
           (
             prevComments,
           ) => [
-            ...prevComments,
+            ...prevComments.filter(
+              item => item.id !== newComment.id,
+            ),
             newComment,
           ],
         );
 
         setComment("");
-      } catch {
-        ;
-
-        alert(
-          "댓글 작성에 실패했습니다.",
-        );
+      } catch (error) {
+        alert(getMutationErrorMessage(error));
+      } finally {
+        createInFlight.current = false;
       }
     };
 
@@ -216,6 +269,30 @@ function CommentPage() {
   const handleStartEdit = (
     item: Comment,
   ) => {
+    if (
+      createInFlight.current ||
+      updateInFlight.current ||
+        deleteInFlight.current ||
+        deletePending ||
+      commentMutationBusy
+    ) {
+      return;
+    }
+
+    if (
+      updateMutation.hasPendingOperation &&
+      editingCommentId !== item.id
+    ) {
+      alert(
+        "\uC774\uC804 \uC218\uC815 \uC694\uCCAD\uC744 \uBA3C\uC800 \uD655\uC778\uD574 \uC8FC\uC138\uC694.",
+      );
+      return;
+    }
+
+    if (updateMutation.hasPendingOperation) {
+      return;
+    }
+
     setEditingCommentId(
       item.id,
     );
@@ -231,6 +308,16 @@ function CommentPage() {
 
   const handleCancelEdit =
     () => {
+      if (
+        createInFlight.current ||
+        updateInFlight.current ||
+        deleteInFlight.current ||
+        deletePending ||
+        commentMutationBusy ||
+        updateMutation.hasPendingOperation
+      ) {
+        return;
+      }
       setEditingCommentId(
         null,
       );
@@ -246,6 +333,21 @@ function CommentPage() {
     async (
       commentId: number,
     ) => {
+      if (
+        createInFlight.current ||
+        updateInFlight.current ||
+        deleteInFlight.current ||
+        deletePending ||
+        commentMutationBusy ||
+        loading ||
+        !currentUser ||
+        !Number.isSafeInteger(commentId) ||
+        commentId <= 0 ||
+        editingCommentId !== commentId
+      ) {
+        return;
+      }
+
       const trimmedContent =
         editingContent.trim();
 
@@ -254,10 +356,28 @@ function CommentPage() {
       }
 
       try {
+        updateInFlight.current = true;
+
         const updatedComment =
-          await updateComment(
-            commentId,
-            trimmedContent,
+          await updateMutation.submit(
+            "COMMENT_UPDATE",
+            {
+              postId: numericPostId,
+              commentId,
+              content: trimmedContent,
+            },
+            (key, snapshot) => {
+              const data = snapshot as unknown as {
+                commentId: number;
+                content: string;
+              };
+
+              return updateComment(
+                data.commentId,
+                data.content,
+                key,
+              );
+            },
           );
 
         setComments(
@@ -278,12 +398,10 @@ function CommentPage() {
         );
 
         setEditingContent("");
-      } catch {
-        ;
-
-        alert(
-          "댓글 수정에 실패했습니다.",
-        );
+      } catch (error) {
+        alert(getMutationErrorMessage(error));
+      } finally {
+        updateInFlight.current = false;
       }
     };
 
@@ -295,6 +413,25 @@ function CommentPage() {
     async (
       commentId: number,
     ) => {
+      if (
+        createInFlight.current ||
+        updateInFlight.current ||
+        deleteInFlight.current ||
+        commentMutationBusy ||
+        createMutation.hasPendingOperation ||
+        updateMutation.hasPendingOperation ||
+        deletePostMutation.hasPendingOperation ||
+        !currentUser ||
+        !Number.isSafeInteger(commentId) ||
+        commentId <= 0 ||
+        !comments.some(
+          item =>
+            item.id === commentId &&
+            item.user.id === currentUser.id,
+        )
+      ) {
+        return;
+      }
       const confirmed =
         window.confirm(
           "댓글을 삭제하시겠습니까?",
@@ -305,9 +442,30 @@ function CommentPage() {
       }
 
       try {
-        await deleteComment(
-          commentId,
+        deleteInFlight.current = true;
+
+        await deleteCommentMutation.submit(
+          "COMMENT_DELETE",
+          {
+            postId: numericPostId,
+            commentId,
+          },
+          (key, snapshot) => {
+            const data = snapshot as unknown as {
+              commentId: number;
+            };
+
+            return deleteComment(
+              data.commentId,
+              key,
+            );
+          },
         );
+
+        if (editingCommentId === commentId) {
+          setEditingCommentId(null);
+          setEditingContent("");
+        }
 
         setComments(
           (
@@ -319,12 +477,10 @@ function CommentPage() {
                 commentId,
             ),
         );
-      } catch {
-        ;
-
-        alert(
-          "댓글 삭제에 실패했습니다.",
-        );
+      } catch (error) {
+        alert(getMutationErrorMessage(error));
+      } finally {
+        deleteInFlight.current = false;
       }
     };
 
@@ -334,7 +490,18 @@ function CommentPage() {
 
   const handleDeletePost =
     async () => {
-      if (!post) {
+      if (
+        !post ||
+        !currentUser ||
+        post.user.id !== currentUser.id ||
+        createInFlight.current ||
+        updateInFlight.current ||
+        deleteInFlight.current ||
+        commentMutationBusy ||
+        createMutation.hasPendingOperation ||
+        updateMutation.hasPendingOperation ||
+        deleteCommentMutation.hasPendingOperation
+      ) {
         return;
       }
 
@@ -348,17 +515,30 @@ function CommentPage() {
       }
 
       try {
-        await deletePost(
-          post.id,
+        deleteInFlight.current = true;
+
+        await deletePostMutation.submit(
+          "POST_DELETE",
+          {
+            postId: post.id,
+          },
+          (key, snapshot) => {
+            const data = snapshot as unknown as {
+              postId: number;
+            };
+
+            return deletePost(
+              data.postId,
+              key,
+            );
+          },
         );
 
         navigate("/posts");
-      } catch {
-        ;
-
-        alert(
-          "게시글 삭제에 실패했습니다.",
-        );
+      } catch (error) {
+        alert(getMutationErrorMessage(error));
+      } finally {
+        deleteInFlight.current = false;
       }
     };
 
@@ -469,6 +649,12 @@ function CommentPage() {
 
                 <button
                   type="button"
+                  disabled={
+                    commentMutationBusy ||
+                    createMutation.hasPendingOperation ||
+                    updateMutation.hasPendingOperation ||
+                    deleteCommentMutation.hasPendingOperation
+                  }
                   onClick={
                     handleDeletePost
                   }
@@ -573,6 +759,7 @@ function CommentPage() {
 
               <textarea
                 id="comment"
+                disabled={commentMutationBusy || deletePending}
                 value={comment}
                 onChange={(
                   event,
@@ -597,7 +784,7 @@ function CommentPage() {
                 <button
                   type="submit"
                   disabled={
-                    !comment.trim()
+                    !comment.trim() || commentMutationBusy || deletePending
                   }
                   className="rounded-xl bg-orange-500 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-orange-600 disabled:cursor-not-allowed disabled:bg-gray-300"
                 >
@@ -720,6 +907,7 @@ function CommentPage() {
 
                             <button
                               type="button"
+                              disabled={commentMutationBusy || deletePending || updateMutation.hasPendingOperation}
                               onClick={() =>
                                 handleStartEdit(
                                   item,
@@ -732,6 +920,12 @@ function CommentPage() {
 
                             <button
                               type="button"
+                              disabled={
+                                commentMutationBusy ||
+                                createMutation.hasPendingOperation ||
+                                updateMutation.hasPendingOperation ||
+                                deletePostMutation.hasPendingOperation
+                              }
                               onClick={() =>
                                 handleDelete(
                                   item.id,
@@ -757,6 +951,7 @@ function CommentPage() {
                         <div className="ml-12 mt-3">
 
                           <textarea
+                            disabled={commentMutationBusy || deletePending}
                             value={
                               editingContent
                             }
@@ -778,6 +973,7 @@ function CommentPage() {
 
                             <button
                               type="button"
+                              disabled={commentMutationBusy || deletePending || updateMutation.hasPendingOperation}
                               onClick={
                                 handleCancelEdit
                               }
@@ -789,7 +985,7 @@ function CommentPage() {
                             <button
                               type="button"
                               disabled={
-                                !editingContent.trim()
+                                !editingContent.trim() || commentMutationBusy || deletePending
                               }
                               onClick={() =>
                                 handleUpdate(

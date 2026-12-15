@@ -1,3 +1,4 @@
+import { assertIdempotencyHeader } from "./idempotencyConfig";
 import {
     getAuthGeneration,
     assertAuthGeneration
@@ -54,6 +55,7 @@ function isAuthEndpoint(url: string): boolean {
 
 api.interceptors.request.use(
     (config) => {
+        assertIdempotencyHeader(config.headers);
         const token = getAccessToken();
 
         if (token) {

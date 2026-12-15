@@ -1,4 +1,5 @@
 import api from "./client";
+import { withIdempotencyKey } from "./idempotencyConfig";
 
 // ========================================
 // 댓글 작성자
@@ -63,6 +64,7 @@ export const getComments = async (
 export const createComment = async (
   postId: number,
   content: string,
+  idempotencyKey: string,
 ): Promise<Comment> => {
   const response =
     await api.post<CommentResponse>(
@@ -70,6 +72,7 @@ export const createComment = async (
       {
         content,
       },
+      withIdempotencyKey(idempotencyKey),
     );
 
   return response.data.data;
@@ -83,6 +86,7 @@ export const createComment = async (
 export const updateComment = async (
   commentId: number,
   content: string,
+  idempotencyKey: string,
 ): Promise<Comment> => {
   const response =
     await api.patch<CommentResponse>(
@@ -90,6 +94,7 @@ export const updateComment = async (
       {
         content,
       },
+      withIdempotencyKey(idempotencyKey),
     );
 
   return response.data.data;
@@ -102,8 +107,10 @@ export const updateComment = async (
 
 export const deleteComment = async (
   commentId: number,
+  idempotencyKey: string,
 ): Promise<void> => {
   await api.delete(
     `/comments/${commentId}`,
+    withIdempotencyKey(idempotencyKey),
   );
 };
