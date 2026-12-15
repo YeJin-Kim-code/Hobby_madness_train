@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { getAiErrorMessage } from "../api/aiError";
 
 import { analyzeHobby, type HobbyAnalysisData } from "../api/ai";
 
@@ -6,6 +7,7 @@ function AiPage() {
   const [analysis, setAnalysis] = useState<HobbyAnalysisData | null>(null);
 
   const [loading, setLoading] = useState(false);
+  const inFlight = useRef(false);
 
   const [error, setError] = useState("");
 
@@ -14,6 +16,10 @@ function AiPage() {
   // ========================================
 
   const handleAnalyze = async () => {
+    if (inFlight.current) return;
+
+    inFlight.current = true;
+
     try {
       setLoading(true);
       setError("");
@@ -21,16 +27,10 @@ function AiPage() {
       const response = await analyzeHobby();
 
       setAnalysis(response.data);
-    } catch (error: any) {
-      ;
-
-      if (error.response?.status === 404) {
-        setError("분석할 취미 기록이 없습니다.");
-        return;
-      }
-
-      setError("AI 취미 분석 중 오류가 발생했습니다.");
+    } catch (error: unknown) {
+      setError(getAiErrorMessage(error));
     } finally {
+      inFlight.current = false;
       setLoading(false);
     }
   };

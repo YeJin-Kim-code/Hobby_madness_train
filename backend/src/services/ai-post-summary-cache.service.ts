@@ -106,6 +106,27 @@ async function readDatabaseTime(
     return now;
 }
 
+function parseUtcEpoch(value: unknown): Date | null {
+    if (
+        typeof value !== "string" ||
+        !/^\d+$/.test(value)
+    ) {
+        return null;
+    }
+
+    const epoch = Number(value);
+
+    if (!Number.isSafeInteger(epoch) || epoch <= 0) {
+        return null;
+    }
+
+    const date = new Date(epoch);
+
+    return Number.isFinite(date.getTime())
+        ? date
+        : null;
+}
+
 export class AiPostSummaryCacheService {
     constructor(
         private readonly dataSource: DataSource,
@@ -155,7 +176,7 @@ export class AiPostSummaryCacheService {
 
         return this.dataSource.transaction(
             async (manager) => {
-                const post = await manager
+                const { entities, raw } = await manager
                     .getRepository(Post)
                     .createQueryBuilder("post")
                     .select([
@@ -168,14 +189,22 @@ export class AiPostSummaryCacheService {
                         "post.aiSummarySourceHash",
                         "post.aiSummaryCacheHash",
                         "post.aiSummaryModel",
-                        "post.aiSummaryGeneratedAt",
-                        "post.aiSummaryExpiresAt",
                     ])
+                    .addSelect(
+                        "CAST(TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', post.ai_summary_generated_at) DIV 1000 AS CHAR)",
+                        "generated_ms",
+                    )
+                    .addSelect(
+                        "CAST(TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', post.ai_summary_expires_at) DIV 1000 AS CHAR)",
+                        "expires_ms",
+                    )
                     .where(
                         "post.id = :postId",
                         { postId },
                     )
-                    .getOne();
+                    .getRawAndEntities();
+
+                const post = entities[0];
 
                 if (!post) {
                     throw new AiSummaryCacheError(
@@ -205,9 +234,9 @@ export class AiPostSummaryCacheService {
                         model:
                             post.aiSummaryModel,
                         generatedAt:
-                            post.aiSummaryGeneratedAt,
+                            parseUtcEpoch(raw[0]?.generated_ms),
                         expiresAt:
-                            post.aiSummaryExpiresAt,
+                            parseUtcEpoch(raw[0]?.expires_ms),
                     },
                     {
                         operation: "POST_SUMMARY",

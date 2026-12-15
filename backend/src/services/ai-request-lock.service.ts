@@ -113,7 +113,7 @@ function hasMatchingRow(
         typeof row !== "object" ||
         row === null ||
         !("owned" in row) ||
-        row.owned !== 1
+        (row.owned !== 1 && row.owned !== "1")
     ) {
         throw new Error(
             "Invalid AI lock ownership row.",
