@@ -1,3 +1,5 @@
+import { getRequestLogger } from "../utils/request-context";
+import { logger } from "../utils/logger";
 import { serializeIdempotencyResponse } from "../utils/idempotency-response";
 import { AppError } from "../errors/AppError";
 import { ErrorCode } from "../errors/ErrorCode";
@@ -629,13 +631,30 @@ export async function executeIdempotencyWithRecovery(
                     );
 
                 if (completed !== null) {
+                    try {
+                        const scope = createIdempotencyScope(
+                            input.scope.userId,
+                            input.scope.apiScope,
+                        );
+
+                        getRequestLogger().info(
+                            {
+                                event: "idempotency.response.recovered",
+                                userId: scope.userId,
+                                apiScope: scope.apiScope,
+                                statusCode: completed.statusCode,
+                            },
+                            "Committed idempotent response recovered",
+                        );
+                    } catch {
+                        // Preserve recovery behavior.
+                    }
+
                     return completed;
                 }
             }
         } catch {
-            console.error(
-                "[Idempotency] Failure recovery unavailable.",
-            );
+            logger.error({ event: "idempotency.operation.failed", err: (["[Idempotency] Failure recovery unavailable."] as unknown[]).find(value => value instanceof Error) ?? { name: "UnknownError" } }, "Idempotency operation failed");
         }
 
         throw originalError;
@@ -818,7 +837,7 @@ export async function cleanupExpiredIdempotencyRecords(
 
 export interface IdempotencyCleanupController {
     runOnce(): Promise<number>;
-    stop(): void;
+    stop(): Promise<void>;
 }
 
 export function startIdempotencyCleanup(
@@ -845,9 +864,7 @@ export function startIdempotencyCleanup(
                 manager,
             );
         } catch {
-            console.error(
-                "[Idempotency] Cleanup failed.",
-            );
+            logger.error({ event: "idempotency.operation.failed", err: (["[Idempotency] Cleanup failed."] as unknown[]).find(value => value instanceof Error) ?? { name: "UnknownError" } }, "Idempotency operation failed");
 
             return 0;
         } finally {
@@ -867,9 +884,15 @@ export function startIdempotencyCleanup(
     return {
         runOnce,
 
-        stop(): void {
+        async stop(): Promise<void> {
             stopped = true;
             clearInterval(timer);
+
+            while (running) {
+                await new Promise<void>(resolve =>
+                    setTimeout(resolve, 10),
+                );
+            }
         },
     };
 }

@@ -10,11 +10,29 @@ const LOCAL_CA_PATH =
   "C:/ProgramData/MySQL/MySQL Server 8.0/Data/ca.pem";
 
 export function resolveDatabaseTls(host: string) {
-  if (
-    process.env.NODE_ENV === "production" ||
-    !LOCAL_HOSTS.has(host)
-  ) {
-    return undefined;
+  const isLocal = LOCAL_HOSTS.has(
+    host.trim().toLowerCase(),
+  );
+
+  const isProduction =
+    process.env.NODE_ENV === "production";
+
+  if (isProduction || !isLocal) {
+    const caPath =
+      process.env.DB_SSL_CA_PATH?.trim();
+
+    if (!caPath) {
+      throw new Error(
+        "Database TLS CA configuration is required",
+      );
+    }
+
+    return {
+      ca: readFileSync(caPath),
+      rejectUnauthorized: true,
+      verifyIdentity: true,
+      minVersion: "TLSv1.2" as const,
+    };
   }
 
   return {

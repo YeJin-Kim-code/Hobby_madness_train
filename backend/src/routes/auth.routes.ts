@@ -1,3 +1,4 @@
+import { createIpRateLimitMiddleware } from "../middlewares/rate-limit.middleware";
 import { Router } from "express";
 
 import { AuthController } from "../controllers/auth.controller";
@@ -14,6 +15,7 @@ const authController = new AuthController();
 
 router.post(
   "/signup",
+    createIpRateLimitMiddleware("SIGNUP"),
   validateRequest({
     body: signupBodySchema,
   }),
@@ -22,6 +24,7 @@ router.post(
 
 router.post(
   "/login",
+    createIpRateLimitMiddleware("LOGIN"),
   validateRequest({
     body: loginBodySchema,
   }),
@@ -30,6 +33,7 @@ router.post(
 
 router.post(
   "/refresh",
+    createIpRateLimitMiddleware("REFRESH"),
   validateRequest({
     body: authSessionBodySchema,
     query: authSessionQuerySchema,
@@ -39,6 +43,7 @@ router.post(
 
 router.post(
   "/logout",
+    createIpRateLimitMiddleware("PUBLIC"),
   validateRequest({
     body: authSessionBodySchema,
     query: authSessionQuerySchema,

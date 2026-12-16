@@ -1,3 +1,4 @@
+import { logger } from "../utils/logger";
 import { AppDataSource } from "../config/data-source";
 import { Hobby } from "../entities/hobby.entity";
 
@@ -38,5 +39,5 @@ export const seedHobbies = async () => {
     }
   }
 
-  console.log("Hobby seed completed");
+  (void ["Hobby seed completed"], logger.info({ event: "db.seed.hobbies" }, "Hobby seed operation completed"));
 };

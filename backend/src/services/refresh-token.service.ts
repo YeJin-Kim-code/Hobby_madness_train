@@ -1,3 +1,4 @@
+import { getRequestLogger } from "../utils/request-context";
 import type {
   DataSource,
   EntityManager,
@@ -413,7 +414,7 @@ export class RefreshTokenService {
       );
     }
 
-    await this.dataSource.transaction(
+    const revokedCount = await this.dataSource.transaction(
       "READ COMMITTED",
       async (manager) => {
         const user = await manager
@@ -479,8 +480,21 @@ export class RefreshTokenService {
             "로그아웃 처리에 실패했습니다."
           );
         }
+        return affected;
       }
     );
+
+    if (typeof revokedCount === "number" && revokedCount > 0) {
+      getRequestLogger().info(
+        {
+          event: "auth.session.revoked",
+          userId,
+          revokedTokenCount: revokedCount,
+          reason: "logout",
+        },
+        "Authentication session revoked",
+      );
+    }
   }
 
 
@@ -644,6 +658,15 @@ export class RefreshTokenService {
 
     // Reject only after the revocation transaction commits.
     if (outcome.kind === "reuse-detected") {
+      getRequestLogger().warn(
+        {
+          event: "auth.refresh.reuse_detected",
+          userId,
+          sessionRevoked: true,
+        },
+        "Refresh token reuse detected; session revoked",
+      );
+
       throw this.invalidToken();
     }
 

@@ -1,3 +1,4 @@
+import { getRequestLogger } from "../utils/request-context";
 import type { RequestHandler } from "express";
 
 import { AppError } from "../errors/AppError";
@@ -103,6 +104,18 @@ export function requireAuthOrigin(
       typeof origin !== "string" ||
       origin !== allowedOrigin
     ) {
+
+      _res.locals.authFailureLogged = true;
+
+      getRequestLogger().warn(
+        {
+          event: "auth.origin.rejected",
+          statusCode: 403,
+          errorCode: ErrorCode.FORBIDDEN,
+        },
+        "Authentication request origin rejected",
+      );
+
       next(
         new AppError(
           403,

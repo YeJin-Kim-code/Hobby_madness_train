@@ -1,3 +1,4 @@
+import { appendErrorRequestId } from "./requestErrorId";
 import axios from "axios";
 import { AiResponseValidationError } from "./aiResponseValidator";
 
@@ -22,7 +23,7 @@ const messages: Record<string, string> = {
         "AI 요청이 취소되었습니다."
 };
 
-export function getAiErrorMessage(error: unknown): string {
+function getAiErrorMessageInternal(error: unknown): string {
     if (error instanceof AiResponseValidationError) {
         return messages.AI_RESPONSE_FORMAT_INVALID;
     }
@@ -68,4 +69,13 @@ export function getAiErrorMessage(error: unknown): string {
     }
 
     return "AI 처리 중 오류가 발생했습니다.";
+}
+
+export function getAiErrorMessage(
+    error: unknown,
+): string {
+    return appendErrorRequestId(
+        getAiErrorMessageInternal(error),
+        error,
+    );
 }

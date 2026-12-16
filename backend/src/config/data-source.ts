@@ -1,3 +1,5 @@
+import { TransactionLogSubscriber } from "../subscribers/transaction-log.subscriber";
+import { SafeTypeOrmLogger } from "../utils/typeorm-logger";
 import "reflect-metadata";
 import { DataSource } from "typeorm";
 import dotenv from "dotenv";
@@ -18,6 +20,7 @@ if (!DB_HOST || !DB_PORT || !DB_USERNAME || !DB_PASSWORD || !DB_DATABASE) {
 const ssl = resolveDatabaseTls(DB_HOST);
 
 export const AppDataSource = new DataSource({
+    subscribers: [TransactionLogSubscriber],
   type: "mysql",
   host: DB_HOST,
   port: Number(DB_PORT),
@@ -30,6 +33,7 @@ export const AppDataSource = new DataSource({
   synchronize: false,
   migrationsRun: false,
   dropSchema: false,
+  logger: new SafeTypeOrmLogger(),
   logging: false,
 
   entities: [__dirname + "/../entities/*.{js,ts}"],

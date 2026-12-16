@@ -1,3 +1,4 @@
+import { appendErrorRequestId } from "./requestErrorId";
 import axios from "axios";
 
 import {
@@ -20,7 +21,7 @@ const localMessages: Record<string, string> = {
         "안전한 재시도 시간이 지났습니다. 목록에서 기존 요청의 처리 결과를 확인해 주세요.",
 };
 
-export function getMutationErrorMessage(
+function getMutationErrorMessageInternal(
     error: unknown,
 ): string {
     if (error instanceof MutationSubmissionError) {
@@ -63,4 +64,13 @@ export function getMutationErrorMessage(
     }
 
     return "요청 결과를 확인하지 못했습니다. 기존 입력값을 유지하고 처리 결과를 확인해 주세요.";
+}
+
+export function getMutationErrorMessage(
+    error: unknown,
+): string {
+    return appendErrorRequestId(
+        getMutationErrorMessageInternal(error),
+        error,
+    );
 }

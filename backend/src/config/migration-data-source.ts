@@ -1,3 +1,4 @@
+import { SafeTypeOrmLogger } from "../utils/typeorm-logger";
 import "reflect-metadata";
 import { DataSource } from "typeorm";
 import dotenv from "dotenv";
@@ -49,6 +50,7 @@ const migrationDataSource = new DataSource({
   synchronize: false,
   migrationsRun: false,
   dropSchema: false,
+  logger: new SafeTypeOrmLogger(),
   logging: false,
 
   entities: [

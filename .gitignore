@@ -14,3 +14,12 @@ logs
 # OS
 .DS_Store
 Thumbs.db
+
+# Environment secret protection
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+
+# Public Vite production API configuration
+!/frontend/.env.production

@@ -1,3 +1,4 @@
+import { getRequestLogger } from "../utils/request-context";
 import type {
     AiOperation,
 } from "./ai-provider.types";
@@ -100,6 +101,26 @@ export class AiExecutionCoordinator {
             );
         }
 
+        const logEvent = (
+            event: string,
+            level: "info" | "warn" | "error",
+            fields: Record<string, string | number> = {},
+        ): void => {
+            try {
+                getRequestLogger()[level](
+                    {
+                        event,
+                        operation,
+                        userId: target.userId,
+                        ...fields,
+                    },
+                    "AI execution event",
+                );
+            } catch {
+                // Logging must not change execution behavior.
+            }
+        };
+
         const keys = [
             buildAiUserLockKey(target.userId),
         ];
@@ -116,13 +137,23 @@ export class AiExecutionCoordinator {
             await callbacks.readCache();
 
         if (initialCache.hit) {
+            logEvent("ai.cache.hit", "info", {
+                cacheStage: "initial",
+            });
             return initialCache.value;
         }
+
+        logEvent("ai.cache.miss", "info", {
+            cacheStage: "initial",
+        });
 
         const permit =
             this.limiter.tryAcquire();
 
         if (!permit) {
+            logEvent("ai.concurrency.exceeded", "warn", {
+                errorCode: "AI_BUSY",
+            });
             throw new AiExecutionError(
                 "AI_BUSY",
             );
@@ -139,6 +170,13 @@ export class AiExecutionCoordinator {
                     await this.locks.tryAcquire(key);
 
                 if (!lease) {
+                    logEvent("ai.lock.conflict", "warn", {
+                        errorCode: "AI_REQUEST_IN_PROGRESS",
+                        lockScope:
+                            leases.length === 0
+                                ? "user"
+                                : "post",
+                    });
                     throw new AiExecutionError(
                         "AI_REQUEST_IN_PROGRESS",
                     );
@@ -151,6 +189,9 @@ export class AiExecutionCoordinator {
                 await callbacks.readCache();
 
             if (refreshedCache.hit) {
+                logEvent("ai.cache.hit", "info", {
+                    cacheStage: "after_lock",
+                });
                 return refreshedCache.value;
             }
 
@@ -161,10 +202,15 @@ export class AiExecutionCoordinator {
                 );
 
             if (!reservation.reserved) {
+                logEvent("ai.quota.exceeded", "warn", {
+                    errorCode: "AI_RATE_LIMIT_EXCEEDED",
+                });
                 throw new AiExecutionError(
                     "AI_RATE_LIMIT_EXCEEDED",
                 );
             }
+
+            logEvent("ai.quota.reserved", "info");
 
             const context: AiExecutionContext =
                 Object.freeze({
@@ -201,6 +247,11 @@ export class AiExecutionCoordinator {
                         );
                     } catch {
                         cleanupFailed = true;
+
+                        logEvent("ai.lock.release_failed", "error", {
+                            errorCode: "AI_LOCK_CLEANUP_FAILED",
+                            lockScope: i === 0 ? "user" : "post",
+                        });
                     }
                 }
             } finally {

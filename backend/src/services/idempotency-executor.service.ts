@@ -1,3 +1,4 @@
+import { getRequestLogger } from "../utils/request-context";
 ﻿import type { EntityManager } from "typeorm";
 
 import { AppError } from "../errors/AppError";
@@ -60,7 +61,7 @@ function deepFreeze(value: unknown): void {
     }
 }
 
-export async function executeIdempotentRequest(
+async function executeIdempotentRequestInternal(
     manager: EntityManager,
     input: IdempotencyExecutionInput,
 ): Promise<IdempotencyExecutionResult> {
@@ -217,4 +218,76 @@ export async function executeIdempotentRequest(
     }
 
     return conflict();
+}
+
+
+export async function executeIdempotentRequest(
+    manager: EntityManager,
+    input: IdempotencyExecutionInput,
+): Promise<IdempotencyExecutionResult> {
+    try {
+        const result =
+            await executeIdempotentRequestInternal(
+                manager,
+                input,
+            );
+
+        if (result.replayed) {
+            try {
+                const scope = createIdempotencyScope(
+                    input.context.userId,
+                    input.context.apiScope,
+                );
+
+                getRequestLogger().info(
+                    {
+                        event: "idempotency.response.replayed",
+                        userId: scope.userId,
+                        apiScope: scope.apiScope,
+                        statusCode: result.statusCode,
+                    },
+                    "Stored idempotent response reused",
+                );
+            } catch {
+                // Logging must not change execution behavior.
+            }
+        }
+
+        return result;
+    } catch (error) {
+        if (error instanceof AppError) {
+            const event =
+                error.code === ErrorCode.IDEMPOTENCY_PAYLOAD_MISMATCH
+                    ? "idempotency.payload.conflict"
+                    : error.code === ErrorCode.IDEMPOTENCY_IN_PROGRESS
+                        ? "idempotency.request.in_progress"
+                        : error.code === ErrorCode.IDEMPOTENCY_OWNERSHIP_LOST
+                            ? "idempotency.ownership.lost"
+                            : undefined;
+
+            if (event) {
+                try {
+                    const scope = createIdempotencyScope(
+                        input.context.userId,
+                        input.context.apiScope,
+                    );
+
+                    getRequestLogger().warn(
+                        {
+                            event,
+                            userId: scope.userId,
+                            apiScope: scope.apiScope,
+                            errorCode: error.code,
+                            statusCode: error.statusCode,
+                        },
+                        "Idempotency request rejected",
+                    );
+                } catch {
+                    // Preserve the original error.
+                }
+            }
+        }
+
+        throw error;
+    }
 }
