@@ -300,3 +300,14 @@ CloudFront를 우회하여 백엔드 서버에 직접 접근할 수 있는 보�
 ## 11. 프로젝트 목표
 
 단순한 CRUD 기능 구현을 넘어 실제 서비스 배포와 운영 과정에서 발생하는 문제를 경험하고, 애플리케이션 개발부터 클라우드 인프라, 보안, 데이터 무결성 및 비용 관리까지 고려하는 개발 역량을 기르는 것을 목표로 합니다.
+
+
+<!-- DAY6-VERIFICATION-START -->
+
+## V4.1 Stabilization and Automated Testing
+
+- [Stabilization results and open risks](day6-stabilization.md)
+- [API route inventory](api-route-inventory.md)
+- [Automated test execution guide](test-execution.md)
+
+<!-- DAY6-VERIFICATION-END -->

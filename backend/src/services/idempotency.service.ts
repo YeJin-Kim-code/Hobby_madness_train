@@ -399,6 +399,53 @@ function ownershipLost(): never {
     );
 }
 
+
+/**
+ * Retry the entire owned transaction after a MySQL deadlock.
+ * Never retry an individual statement from a rolled-back transaction.
+ */
+async function retryOwnedTransactionOnDeadlock<T>(
+    operation: () => Promise<T>,
+): Promise<T> {
+    const maxAttempts = 5;
+
+    for (let attempt = 1; ; attempt++) {
+        try {
+            return await operation();
+        } catch (error: unknown) {
+            const outer =
+                typeof error === "object" && error !== null
+                    ? error as Record<string, unknown>
+                    : null;
+
+            const nested = outer?.driverError;
+
+            const driver =
+                typeof nested === "object" && nested !== null
+                    ? nested as Record<string, unknown>
+                    : outer;
+
+            const isDeadlock =
+                driver?.code === "ER_LOCK_DEADLOCK" ||
+                driver?.errno === 1213;
+
+            if (!isDeadlock || attempt >= maxAttempts) {
+                throw error;
+            }
+
+            const backoffMs =
+                Math.min(25 * (2 ** (attempt - 1)), 200);
+
+            const jitterMs =
+                Math.floor(Math.random() * 25);
+
+            await new Promise<void>((resolve) => {
+                setTimeout(resolve, backoffMs + jitterMs);
+            });
+        }
+    }
+}
+
 export async function executeOwnedIdempotencyRequest(
     manager: EntityManager,
     input: OwnedIdempotencyRequest,
@@ -428,7 +475,7 @@ export async function executeOwnedIdempotencyRequest(
         );
     }
 
-    return manager.transaction(async (tx) => {
+    return retryOwnedTransactionOnDeadlock(() => manager.transaction(async (tx) => {
         const rows = await tx.query(
             `
             SELECT CAST(id AS CHAR) AS id
@@ -520,7 +567,7 @@ export async function executeOwnedIdempotencyRequest(
             statusCode: response.statusCode,
             body: JSON.parse(bodyJson),
         };
-    });
+    }));
 }
 
 export async function markIdempotencyRequestFailed(

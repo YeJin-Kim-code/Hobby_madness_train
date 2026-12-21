@@ -139,6 +139,7 @@ app.use((req, res, next): void => {
         ])
     ) {
         res.status(415).json({
+            success: false,
             code: "UNSUPPORTED_MEDIA_TYPE",
             message: "Unsupported request content type.",
             requestId: req.requestId,
@@ -177,6 +178,7 @@ app.use(
             )
         ) {
             res.status(413).json({
+                success: false,
                 code: "PAYLOAD_TOO_LARGE",
                 message: "Request body exceeds the allowed size.",
                 requestId: req.requestId,
@@ -192,6 +194,7 @@ app.use(
         ) {
             if (error.type === "entity.parse.failed") {
                 res.status(400).json({
+                    success: false,
                     code: "INVALID_JSON",
                     message: "Invalid JSON request body.",
                     requestId: req.requestId,
@@ -205,6 +208,7 @@ app.use(
                 error.type === "encoding.unsupported"
             ) {
                 res.status(415).json({
+                    success: false,
                     code: "UNSUPPORTED_MEDIA_TYPE",
                     message: "Unsupported request encoding.",
                     requestId: req.requestId,

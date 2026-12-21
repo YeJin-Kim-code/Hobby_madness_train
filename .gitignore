@@ -23,3 +23,9 @@ Thumbs.db
 
 # Public Vite production API configuration
 !/frontend/.env.production
+
+# Backend test coverage
+backend/coverage/
+
+# Backend test environment template
+!/backend/.env.test.example
