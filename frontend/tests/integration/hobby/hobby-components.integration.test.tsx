@@ -894,6 +894,20 @@ describe("HobbyPage pin mutations", () => {
                 await view.user.click(
                     hobbyButton("Reading"),
                 );
+                // 200-3: target-specific overlapping request regression
+                expect(hobbyButton("Hiking")).toBeDisabled();
+                expect(hobbyButton("Reading")).toBeDisabled();
+
+                await view.user.click(
+                    hobbyButton("Hiking"),
+                );
+                await view.user.click(
+                    hobbyButton("Reading"),
+                );
+
+                expect(hobbyButton("Hiking")).toBeDisabled();
+                expect(hobbyButton("Reading")).toBeDisabled();
+
 
                 await waitFor(() => {
                     expect(unpinCalls).toBe(1);

@@ -2,6 +2,7 @@ interface HobbyCardProps {
   name: string;
   description: string | null;
   isPinned: boolean;
+  isUpdating?: boolean;
   onTogglePin: () => void;
 }
 
@@ -9,6 +10,7 @@ function HobbyCard({
   name,
   description,
   isPinned,
+  isUpdating = false,
   onTogglePin,
 }: HobbyCardProps) {
   return (
@@ -25,7 +27,7 @@ function HobbyCard({
       </div>
 
       {/* 취미 선택 버튼 */}
-      <button
+      <button disabled={isUpdating}
         type="button"
         onClick={onTogglePin}
         className={`mt-6 rounded-xl px-4 py-3 font-semibold transition ${

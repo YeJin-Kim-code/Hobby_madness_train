@@ -985,7 +985,7 @@ describe("Authentication forms", () => {
                         return mockApiError(
                             status,
                             code,
-                            message,
+                            "Synthetic confidential SQL and credential detail",
                         );
                     }),
                 );
@@ -1023,7 +1023,11 @@ describe("Authentication forms", () => {
                 expect(calls).toBe(1);
                 expectPath("/signup");
                 expectUnauthenticated();
-            },
+
+                expect(
+                    screen.queryByText("Synthetic confidential SQL and credential detail"),
+                ).not.toBeInTheDocument();
+},
         );
 
         it(

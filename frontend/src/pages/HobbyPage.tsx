@@ -11,6 +11,7 @@ import {
   unpinHobby,
   type Hobby,
 } from "../api/hobby";
+import { usePendingHobbyRequests } from "../hooks/usePendingHobbyRequests";
 
 function HobbyPage() {
   /*
@@ -31,8 +32,11 @@ function HobbyPage() {
    * 같은 버튼을 연속으로 여러 번 누르는 것을
    * 방지하는 데 사용할 수 있다.
    */
-  const [updatingHobbyId, setUpdatingHobbyId] =
-    useState<number | null>(null);
+  const {
+    pendingIds,
+    begin: beginHobbyRequest,
+    finish: finishHobbyRequest,
+  } = usePendingHobbyRequests();
 
   /*
    * API 오류 메시지
@@ -83,14 +87,12 @@ function HobbyPage() {
      * 이미 같은 취미 요청이 진행 중이면
      * 중복 요청을 막는다.
      */
-    if (
-      updatingHobbyId === hobby.id
-    ) {
+    if (!beginHobbyRequest(hobby.id)) {
       return;
     }
 
     try {
-      setUpdatingHobbyId(hobby.id);
+
 
       setError("");
 
@@ -134,7 +136,7 @@ function HobbyPage() {
         "취미 선택 상태를 변경하지 못했습니다.",
       );
     } finally {
-      setUpdatingHobbyId(null);
+      finishHobbyRequest(hobby.id);
     }
   };
 
@@ -203,6 +205,7 @@ function HobbyPage() {
             {hobbies.map(
               (hobby) => (
                 <HobbyCard
+                  isUpdating={pendingIds.has(hobby.id)}
                   key={hobby.id}
                   name={hobby.name}
                   description={

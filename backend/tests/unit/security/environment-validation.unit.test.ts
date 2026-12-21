@@ -240,12 +240,12 @@ describe("JWT environment validation", () => {
   it("accepts the minimum and maximum JWT TTL boundaries", () => {
     const minimum = parseJwtEnvironment({
       ...jwtEnv(),
-      ACCESS_TOKEN_TTL_SECONDS: "1",
+      ACCESS_TOKEN_TTL_SECONDS: "60",
       REFRESH_TOKEN_TTL_SECONDS: "1"
     });
 
     expect(minimum.ACCESS_TOKEN_TTL_SECONDS)
-      .toBe(1);
+      .toBe(60);
 
     expect(minimum.REFRESH_TOKEN_TTL_SECONDS)
       .toBe(1);

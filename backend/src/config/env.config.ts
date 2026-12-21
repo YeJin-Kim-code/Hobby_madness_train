@@ -114,6 +114,7 @@ function isAcceptableJwtSecret(value: string): boolean {
 function jwtTtlSetting(
     defaultValue: number,
     maximum: number,
+    minimum: number = 1,
 ) {
     return z.string()
         .regex(/^[1-9][0-9]*$/)
@@ -121,7 +122,7 @@ function jwtTtlSetting(
         .pipe(
             z.number()
                 .int()
-                .min(1)
+                .min(minimum)
                 .max(maximum),
         )
         .default(defaultValue);
@@ -144,7 +145,7 @@ const jwtEnvironmentSchema = z.object({
         .refine(value => value.trim() === value),
 
     ACCESS_TOKEN_TTL_SECONDS:
-        jwtTtlSetting(900, 900),
+        jwtTtlSetting(900, 900, 60),
 
     REFRESH_TOKEN_TTL_SECONDS:
         jwtTtlSetting(604800, 604800),
