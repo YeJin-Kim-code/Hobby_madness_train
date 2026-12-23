@@ -61,6 +61,9 @@ function CommentPage() {
   const numericPostId =
     Number(postId);
 
+  const invalidPostId =
+    !postId || Number.isNaN(numericPostId);
+
   // ========================================
   // 현재 로그인 사용자
   // ========================================
@@ -121,24 +124,17 @@ function CommentPage() {
   // ========================================
 
   useEffect(() => {
-    if (
-      !postId ||
-      Number.isNaN(
-        numericPostId,
-      )
-    ) {
-      setError(
-        "잘못된 게시글입니다.",
-      );
-
-      setLoading(false);
-
+    if (invalidPostId) {
       return;
     }
+
+    let active = true;
 
     const fetchData =
       async () => {
         try {
+          if (!active) return;
+
           setLoading(true);
 
           setError("");
@@ -157,25 +153,33 @@ function CommentPage() {
               ),
             ]);
 
+          if (!active) return;
+
           setPost(postData);
 
           setComments(
             commentData,
           );
         } catch {
-          ;
+          if (!active) return;
 
           setError(
             "게시글을 불러오지 못했습니다.",
           );
         } finally {
-          setLoading(false);
+          if (active) {
+            setLoading(false);
+          }
         }
       };
 
-    fetchData();
+    void fetchData();
+
+    return () => {
+      active = false;
+    };
   }, [
-    postId,
+    invalidPostId,
     numericPostId,
   ]);
 
@@ -545,6 +549,16 @@ function CommentPage() {
   // ========================================
   // Loading
   // ========================================
+
+  if (invalidPostId) {
+    return (
+      <main className="min-h-screen bg-orange-50 px-4 py-10">
+        <p className="text-center text-red-500">
+          {"\uC798\uBABB\uB41C \uAC8C\uC2DC\uAE00\uC785\uB2C8\uB2E4."}
+        </p>
+      </main>
+    );
+  }
 
   if (loading) {
     return (

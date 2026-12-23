@@ -25,7 +25,9 @@ describe("Legacy authentication storage cleanup", () => {
     describe("storage cleanup function", () => {
         it("removes only the two registered legacy authentication keys", () => {
             const removeItem = vi.fn(
-                (_key: string) => {},
+                (_key: string) => {
+                    void _key;
+                },
             );
 
             expect(
@@ -83,6 +85,7 @@ describe("Legacy authentication storage cleanup", () => {
         it("contains errors when both legacy key removals fail", () => {
             const removeItem = vi.fn(
                 (_key: string) => {
+                    void _key;
                     throw new Error(
                         "Synthetic storage unavailable",
                     );

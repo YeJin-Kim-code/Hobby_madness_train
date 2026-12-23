@@ -69,6 +69,7 @@ export function getReturnLocation(
         (search !== "" && !search.startsWith("?")) ||
         (hash !== "" && !hash.startsWith("#")) ||
         search.includes("#") ||
+        // eslint-disable-next-line no-control-regex -- Intentionally reject control characters in return locations.
         /[\\\u0000-\u001f\u007f]/.test(search + hash)
     ) {
         return DEFAULT_RETURN_PATH;

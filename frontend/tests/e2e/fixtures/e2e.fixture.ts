@@ -242,11 +242,12 @@ interface E2EFixtures {
 
 export const test = base.extend<E2EFixtures>({
     databaseIsolation: [
-        async ({}, use) => {
+        // eslint-disable-next-line no-empty-pattern -- Playwright requires fixture argument destructuring.
+        async ({}, provide) => {
             await resetE2EDatabase();
 
             try {
-                await use(undefined);
+                await provide(undefined);
             } finally {
                 await resetE2EDatabase();
             }
@@ -263,7 +264,7 @@ export const test = base.extend<E2EFixtures>({
                 context,
                 databaseIsolation,
             },
-            use,
+            provide,
         ) => {
             void databaseIsolation;
 
@@ -271,7 +272,7 @@ export const test = base.extend<E2EFixtures>({
                 context,
             );
 
-            await use(undefined);
+            await provide(undefined);
         },
         {
             auto: true,
@@ -280,42 +281,43 @@ export const test = base.extend<E2EFixtures>({
 
     api: async (
         { databaseIsolation },
-        use,
+        provide,
     ) => {
         void databaseIsolation;
 
         const api = await createLocalApiContext();
 
         try {
-            await use(api);
+            await provide(api);
         } finally {
             await api.dispose();
         }
     },
 
-    newAccount: async ({}, use) => {
-        await use(
+    // eslint-disable-next-line no-empty-pattern -- Playwright requires fixture argument destructuring.
+    newAccount: async ({}, provide) => {
+        await provide(
             createSyntheticAccount(),
         );
     },
 
     registeredAccount: async (
         { api, newAccount },
-        use,
+        provide,
     ) => {
         const account = await signupAccount(
             api,
             newAccount,
         );
 
-        await use(account);
+        await provide(account);
     },
 
     accountFactory: async (
         { api },
-        use,
+        provide,
     ) => {
-        await use(
+        await provide(
             () => signupAccount(
                 api,
                 createSyntheticAccount(),

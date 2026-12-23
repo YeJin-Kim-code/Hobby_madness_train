@@ -34,6 +34,9 @@ function PostEditPage() {
   const numericPostId =
     Number(postId);
 
+  const invalidPostId =
+    !postId || Number.isNaN(numericPostId);
+
   // ========================================
   // 취미
   // ========================================
@@ -93,24 +96,17 @@ function PostEditPage() {
   // ========================================
 
   useEffect(() => {
-    if (
-      !postId ||
-      Number.isNaN(
-        numericPostId,
-      )
-    ) {
-      setError(
-        "잘못된 게시글입니다.",
-      );
-
-      setLoading(false);
-
+    if (invalidPostId) {
       return;
     }
+
+    let active = true;
 
     const fetchData =
       async () => {
         try {
+          if (!active) return;
+
           setLoading(true);
 
           const [
@@ -124,6 +120,10 @@ function PostEditPage() {
 
               getHobbies(),
             ]);
+
+          if (!active) return;
+
+          setError("");
 
           setHobbies(
             hobbyData,
@@ -147,19 +147,25 @@ function PostEditPage() {
             postData.content,
           );
         } catch {
-          ;
+          if (!active) return;
 
           setError(
             "게시글 정보를 불러오지 못했습니다.",
           );
         } finally {
-          setLoading(false);
+          if (active) {
+            setLoading(false);
+          }
         }
       };
 
-    fetchData();
+    void fetchData();
+
+    return () => {
+      active = false;
+    };
   }, [
-    postId,
+    invalidPostId,
     numericPostId,
   ]);
 
@@ -251,6 +257,16 @@ function PostEditPage() {
         setSaving(false);
       }
     };
+
+  if (invalidPostId) {
+    return (
+      <main className="min-h-screen bg-orange-50 px-4 py-10">
+        <p className="text-center text-red-500">
+          {"\uC798\uBABB\uB41C \uAC8C\uC2DC\uAE00\uC785\uB2C8\uB2E4."}
+        </p>
+      </main>
+    );
+  }
 
   if (loading) {
     return (
