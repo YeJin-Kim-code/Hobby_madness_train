@@ -59,11 +59,26 @@
 - 사용자 취미 활동 요약
 - 활동 데이터 기반 AI 분석
 
+### AI 취미 성향 분석
+
+- Deep Digger: 한 가지 취미를 깊게 탐구하는 유형
+- Explorer: 다양한 취미와 새로운 경험을 즐기는 유형
+- Connector: 취미를 통해 사람들과 교류하는 유형
+- Achiever: 목표와 성취를 중요하게 생각하는 유형
+- Healing: 취미를 통해 휴식과 회복을 추구하는 유형
+
+### AI와 정량 데이터의 역할 분리
+
+- 정량 데이터는 서버와 데이터베이스에서 계산합니다.
+- 취미 성향과 자연어 요약은 AI 모델의 역할로 분리합니다.
+- AI가 정량 데이터를 임의로 생성하는 위험을 줄이는 것을 설계 목표로 합니다.
+
+
 ## 3. 기술 스택
 
 | 구분 | 기술 |
 |---|---|
-| Frontend | React, TypeScript, Vite, Tailwind CSS |
+| Frontend | React, TypeScript, Vite, Tailwind CSS, Axios, React Router |
 | Backend | Node.js, Express, TypeScript |
 | Database | MySQL, TypeORM |
 | Authentication | JWT, bcrypt |
@@ -103,6 +118,17 @@ flowchart TD
 - PM2를 활용한 백엔드 프로세스 관리
 - CloudFront Functions를 활용한 SPA 라우팅 처리
 - HTTPS 기반 사용자 및 Origin 통신
+
+### API 요청 처리 흐름
+
+React UI -> API Layer -> Axios -> Express Router
+
+-> Authentication Middleware -> Controller -> Service
+
+-> TypeORM / MySQL 또는 Groq API
+
+인증이 필요한 API의 개념적 처리 구조입니다.
+실제 Endpoint와 인증 정책은 최신 API 명세를 기준으로 확인합니다.
 
 ## 5. 데이터베이스 구조
 
