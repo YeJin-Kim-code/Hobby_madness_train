@@ -4,10 +4,25 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "dev": "ts-node-dev --respawn --transpile-only src/server.ts",
+    "test": "vitest run",
+    "dev": "node --watch -r ts-node/register/transpile-only src/server.ts",
     "build": "tsc",
-    "start": "node dist/server.js"
+    "start": "node dist/server.js",
+    "migration:create": "typeorm migration:create",
+    "migration:generate": "typeorm migration:generate -d dist/config/migration-data-source.js",
+    "migration:show": "typeorm migration:show -d dist/config/migration-data-source.js",
+    "migration:run": "typeorm migration:run -d dist/config/migration-data-source.js",
+    "migration:revert": "typeorm migration:revert -d dist/config/migration-data-source.js",
+    "migration:log": "typeorm schema:log -d dist/config/migration-data-source.js",
+    "test:unit": "vitest run tests/unit",
+    "test:integration": "vitest run tests/integration",
+    "test:smoke": "vitest run tests/smoke",
+    "test:watch": "vitest",
+    "test:typecheck": "tsc --project tsconfig.test.json --noEmit",
+    "test:ci": "npm run test:typecheck && npm test",
+    "test:coverage": "vitest run --coverage",
+    "test:db:migrate": "npm run build && ts-node --project tsconfig.test.json tests/setup/test-db-migration.setup.ts",
+    "test:db:clean": "ts-node --project tsconfig.test.json tests/setup/test-db-cleanup.setup.ts"
   },
   "keywords": [],
   "author": "",
@@ -15,12 +30,31 @@
   "type": "commonjs",
   "dependencies": {
     "bcrypt": "^6.0.0",
+    "cookie-parser": "1.4.7",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
-    "express": "^5.2.1",
-    "jsonwebtoken": "^9.0.3"
+    "express": "5.3.0",
+    "groq-sdk": "^1.6.0",
+    "helmet": "6.2.0",
+    "jsonwebtoken": "^9.0.3",
+    "mysql2": "3.26.3",
+    "pino": "10.4.0",
+    "reflect-metadata": "^0.2.2",
+    "typeorm": "1.1.4",
+    "zod": "4.6.7"
   },
   "devDependencies": {
-    "typescript": "^6.0.3"
+    "@types/bcrypt": "^6.0.0",
+    "@types/cookie-parser": "1.4.10",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/supertest": "7.2.1",
+    "@vitest/coverage-v8": "5.1.2",
+    "pino-pretty": "13.2.0",
+    "supertest": "7.3.2",
+    "ts-node": "10.9.2",
+    "typescript": "^6.0.3",
+    "vitest": "5.1.2"
   }
 }
