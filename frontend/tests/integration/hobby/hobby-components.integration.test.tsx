@@ -380,7 +380,7 @@ describe("HobbyPage list lifecycle", () => {
 
                 expect(
                     screen.getByRole("heading", {
-                        name: "취미 둘러보기",
+                        name: "취미 둘러보기 · 새로운 취미를 발견하세요",
                     }),
                 ).toBeInTheDocument();
 
