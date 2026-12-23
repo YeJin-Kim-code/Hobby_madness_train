@@ -70,7 +70,7 @@ async function openHobbyPage(
 
     await expect(
         page.getByRole("heading", {
-            name: "취미 둘러보기",
+            name: "취미 둘러보기 · 새로운 취미를 발견하세요",
             exact: true,
         }),
     ).toBeVisible();
