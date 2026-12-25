@@ -163,7 +163,7 @@ function HobbyPage() {
       {/* 페이지 소개 */}
       <section>
         <h1 className="text-3xl font-bold text-gray-800">
-          취미 둘러보기 · 새로운 취미를 발견하세요
+          취미 둘러보기
         </h1>
 
         <p className="mt-2 text-gray-500">
