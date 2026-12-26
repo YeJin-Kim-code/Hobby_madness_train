@@ -1,0 +1,870 @@
+name: Backend CI
+
+on:
+  pull_request:
+    branches:
+      - main
+      - develop
+  push:
+    branches:
+      - main
+      - develop
+      - 'feature/**'
+      - 'fix/**'
+      - 'refactor/**'
+      - 'docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hobbystamp-backend-ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  ci:
+    name: Backend CI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+
+    defaults:
+      run:
+        shell: bash
+        working-directory: backend
+
+    steps:
+      - name: Checkout repository
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        timeout-minutes: 3
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: backend/.nvmrc
+
+      - name: Verify runtime versions
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = "v22.23.2"
+          test "$(npm --version)" = "10.9.8"
+          node --version
+          npm --version
+
+      - name: Install dependencies
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          npm ci --include=dev --include=optional --engine-strict --no-audit --no-fund
+
+      - name: Audit dependency security
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          umask 077
+
+          audit_directory="$(mktemp -d "$RUNNER_TEMP/hobbystamp-ci-audit.XXXXXXXX")"
+          chmod 700 "$audit_directory"
+
+          audit_file="$audit_directory/npm-audit.json"
+          audit_exit=0
+
+          npm audit \
+            --include=dev \
+            --include=optional \
+            --include=peer \
+            --audit-level=high \
+            --json \
+            > "$audit_file" || audit_exit=$?
+
+          test -s "$audit_file"
+
+          AUDIT_REPORT_PATH="$audit_file" \
+          AUDIT_EXIT_CODE="$audit_exit" \
+          node --input-type=commonjs <<'NODE'
+          const assert = require("node:assert/strict");
+          const fs = require("node:fs");
+
+          function main() {
+            const report = JSON.parse(
+              fs.readFileSync(
+                process.env.AUDIT_REPORT_PATH,
+                "utf8"
+              )
+            );
+
+            const exitCode = Number(process.env.AUDIT_EXIT_CODE);
+
+            assert.ok(Number.isInteger(exitCode));
+            assert.ok(exitCode >= 0);
+
+            if (report.error) {
+              throw new Error("npm audit service returned an error");
+            }
+
+            assert.equal(report.auditReportVersion, 2);
+
+            assert.ok(
+              report.vulnerabilities &&
+              typeof report.vulnerabilities === "object" &&
+              !Array.isArray(report.vulnerabilities)
+            );
+
+            const counts = report.metadata?.vulnerabilities;
+
+            assert.ok(counts);
+
+            const levels = [
+              "info",
+              "low",
+              "moderate",
+              "high",
+              "critical"
+            ];
+
+            for (const level of [...levels, "total"]) {
+              assert.ok(Number.isSafeInteger(counts[level]));
+              assert.ok(counts[level] >= 0);
+            }
+
+            const calculatedTotal = levels.reduce(
+              (sum, level) => sum + counts[level],
+              0
+            );
+
+            assert.equal(calculatedTotal, counts.total);
+
+            const observed = Object.fromEntries(
+              levels.map(level => [level, 0])
+            );
+
+            for (const vulnerability of Object.values(
+              report.vulnerabilities
+            )) {
+              assert.ok(levels.includes(vulnerability.severity));
+              observed[vulnerability.severity]++;
+            }
+
+            for (const level of levels) {
+              assert.equal(observed[level], counts[level]);
+            }
+
+            console.log("===== Dependency Security Audit =====");
+
+            for (const level of levels) {
+              console.log(level + ": " + counts[level]);
+            }
+
+            console.log("Total vulnerabilities: " + counts.total);
+            console.log("Audit exit code: " + exitCode);
+
+            if (counts.high > 0 || counts.critical > 0) {
+              console.error(
+                "Security gate failed: high or critical vulnerabilities"
+              );
+              process.exitCode = 1;
+              return;
+            }
+
+            if (exitCode !== 0) {
+              throw new Error("npm audit returned an unexpected failure");
+            }
+
+            console.log("High vulnerabilities: 0");
+            console.log("Critical vulnerabilities: 0");
+            console.log("Dependency security gate: PASS");
+          }
+
+          try {
+            main();
+          } catch {
+            console.error(
+              "Dependency audit failed or returned invalid results"
+            );
+            process.exitCode = 1;
+          }
+          NODE
+
+      - name: TypeScript checks
+        timeout-minutes: 3
+        run: npm run typecheck:all
+
+      - name: Production build
+        timeout-minutes: 3
+        run: npm run build
+
+      - name: Generate isolated test environment
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          umask 077
+
+          command -v openssl >/dev/null
+
+          root_password="$(openssl rand -hex 32)"
+          test_password="$(openssl rand -hex 32)"
+          jwt_secret="$(openssl rand -hex 32)"
+
+          printf '::add-mask::%s\n' "$root_password"
+          printf '::add-mask::%s\n' "$test_password"
+          printf '::add-mask::%s\n' "$jwt_secret"
+
+          for value in "$root_password" "$test_password" "$jwt_secret"; do
+            if [[ ! "$value" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "Generated credential format is invalid."
+              exit 1
+            fi
+          done
+
+          if [[ "$root_password" == "$test_password" ||
+                "$root_password" == "$jwt_secret" ||
+                "$test_password" == "$jwt_secret" ]]; then
+            echo "Generated credentials must be independent."
+            exit 1
+          fi
+
+          ca_directory="$(mktemp -d "$RUNNER_TEMP/hobbystamp-ci-tls.XXXXXXXX")"
+          chmod 700 "$ca_directory"
+          ca_path="$ca_directory/ca.pem"
+
+          {
+            printf 'CI=true\n'
+            printf 'NODE_ENV=test\n'
+            printf 'TEST_DB_HOST=127.0.0.1\n'
+            printf 'TEST_DB_PORT=3306\n'
+            printf 'TEST_DB_DATABASE=hobbystamp_test\n'
+            printf 'TEST_DB_USERNAME=hobbystamp_test_user\n'
+            printf 'TEST_DB_PASSWORD=%s\n' "$test_password"
+            printf 'TEST_JWT_SECRET=%s\n' "$jwt_secret"
+            printf 'TEST_AI_MODE=mock\n'
+            printf 'TEST_DB_ALLOW_DOCKER_ACCOUNT=true\n'
+            printf 'TEST_DB_SSL_CA_PATH=%s\n' "$ca_path"
+            printf 'MYSQL_ROOT_PASSWORD=%s\n' "$root_password"
+            printf 'MYSQL_PASSWORD=%s\n' "$test_password"
+            printf 'AI_ENABLED=false\n'
+            printf 'LOG_LEVEL=silent\n'
+            printf 'DOTENV_CONFIG_QUIET=true\n'
+          } >> "$GITHUB_ENV"
+
+          unset root_password test_password jwt_secret value
+
+          echo "Isolated test environment prepared."
+          echo "Generated credentials: 3"
+          echo "Credential format validation: PASS"
+          echo "Credential independence: PASS"
+          echo "Production secrets used: no"
+
+      - name: Start isolated MySQL
+        timeout-minutes: 5
+        env:
+          MYSQL_IMAGE: mysql:8.4.9@sha256:c36050afdca850f23cef85703f84c7531a5ae155a11b5ee1c60acb09937c4084
+          MYSQL_DATABASE: hobbystamp_test
+          MYSQL_USER: hobbystamp_test_user
+        run: |
+          set -euo pipefail
+
+          : "${MYSQL_ROOT_PASSWORD:?Missing generated root password}"
+          : "${MYSQL_PASSWORD:?Missing generated test password}"
+
+          if [[ "$MYSQL_ROOT_PASSWORD" == "$MYSQL_PASSWORD" ]]; then
+            echo "Database credentials must be independent."
+            exit 1
+          fi
+
+          if docker container inspect hobbystamp-ci-mysql >/dev/null 2>&1; then
+            echo "Unexpected existing test container."
+            exit 1
+          fi
+
+          docker pull "$MYSQL_IMAGE"
+
+          docker run --detach \
+            --name hobbystamp-ci-mysql \
+            --label hobbystamp.purpose=backend-ci \
+            --publish 127.0.0.1:3306:3306 \
+            --env MYSQL_ROOT_PASSWORD \
+            --env MYSQL_DATABASE \
+            --env MYSQL_USER \
+            --env MYSQL_PASSWORD \
+            --memory 1536m \
+            --cpus 2 \
+            --restart no \
+            "$MYSQL_IMAGE" \
+            --require-secure-transport=ON \
+            --skip-name-resolve=ON
+
+          echo "Isolated MySQL container started."
+
+      - name: Wait for isolated MySQL
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+
+          for attempt in $(seq 1 60); do
+            running="$(docker inspect \
+              --format '{{.State.Running}}' \
+              hobbystamp-ci-mysql)"
+
+            if [[ "$running" != "true" ]]; then
+              echo "Test MySQL container stopped unexpectedly."
+              exit 1
+            fi
+
+            if docker exec hobbystamp-ci-mysql \
+              mysqladmin \
+              --protocol=TCP \
+              --host=127.0.0.1 \
+              --port=3306 \
+              --ssl-mode=REQUIRED \
+              --silent ping >/dev/null 2>&1; then
+              echo "MySQL TCP readiness probe passed."
+              exit 0
+            fi
+
+            sleep 2
+          done
+
+          echo "MySQL readiness timeout."
+          exit 1
+
+      - name: Prepare test database TLS
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          umask 077
+
+          : "${TEST_DB_SSL_CA_PATH:?Missing test CA path}"
+
+          case "$TEST_DB_SSL_CA_PATH" in
+            "$RUNNER_TEMP"/hobbystamp-ci-tls.*/ca.pem) ;;
+            *)
+              echo "Unexpected test CA path."
+              exit 1
+              ;;
+          esac
+
+          test -d "$(dirname "$TEST_DB_SSL_CA_PATH")"
+          test ! -e "$TEST_DB_SSL_CA_PATH"
+
+          docker cp \
+            hobbystamp-ci-mysql:/var/lib/mysql/ca.pem \
+            "$TEST_DB_SSL_CA_PATH"
+
+          chmod 600 "$TEST_DB_SSL_CA_PATH"
+          test -s "$TEST_DB_SSL_CA_PATH"
+
+          openssl x509 \
+            -in "$TEST_DB_SSL_CA_PATH" \
+            -noout -checkend 0
+
+          echo "Test database CA prepared."
+
+      - name: Verify authenticated test database
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+
+          node --input-type=commonjs <<'NODE'
+          const assert = require("node:assert/strict");
+          const fs = require("node:fs");
+          const mysql = require("mysql2/promise");
+
+          async function main() {
+            const env = process.env;
+
+            assert.equal(env.CI, "true");
+            assert.equal(env.NODE_ENV, "test");
+            assert.equal(env.TEST_DB_HOST, "127.0.0.1");
+            assert.equal(env.TEST_DB_PORT, "3306");
+            assert.equal(env.TEST_DB_DATABASE, "hobbystamp_test");
+            assert.equal(env.TEST_DB_USERNAME, "hobbystamp_test_user");
+            assert.equal(env.TEST_DB_ALLOW_DOCKER_ACCOUNT, "true");
+            assert.equal(env.TEST_AI_MODE, "mock");
+
+            assert.match(env.TEST_DB_PASSWORD || "", /^[0-9a-f]{64}$/);
+            assert.match(env.TEST_JWT_SECRET || "", /^[0-9a-f]{64}$/);
+
+            const options = {
+              host: env.TEST_DB_HOST,
+              port: Number(env.TEST_DB_PORT),
+              database: env.TEST_DB_DATABASE,
+              user: env.TEST_DB_USERNAME,
+              password: env.TEST_DB_PASSWORD,
+              connectTimeout: 3000,
+              ssl: {
+                ca: fs.readFileSync(env.TEST_DB_SSL_CA_PATH),
+                rejectUnauthorized: true,
+                minVersion: "TLSv1.2"
+              }
+            };
+
+            let connection;
+
+            for (let attempt = 1; attempt <= 30; attempt++) {
+              try {
+                connection = await mysql.createConnection(options);
+                break;
+              } catch {
+                if (attempt === 30) {
+                  throw new Error("Authenticated DB readiness timeout");
+                }
+                await new Promise(resolve => setTimeout(resolve, 2000));
+              }
+            }
+
+            try {
+              const [identity] = await connection.query(
+                "SELECT DATABASE() AS databaseName, " +
+                "CURRENT_USER() AS accountName, VERSION() AS version"
+              );
+
+              assert.equal(identity.length, 1);
+              assert.equal(identity[0].databaseName, "hobbystamp_test");
+              assert.equal(identity[0].accountName, "hobbystamp_test_user@%");
+              assert.match(identity[0].version, /^8\.4\.9(?:$|[-+])/);
+
+              const [transport] = await connection.query(
+                "SHOW VARIABLES LIKE 'require_secure_transport'"
+              );
+
+              assert.equal(transport[0].Value, "ON");
+
+              const [cipher] = await connection.query(
+                "SHOW SESSION STATUS LIKE 'Ssl_cipher'"
+              );
+
+              const [tlsVersion] = await connection.query(
+                "SHOW SESSION STATUS LIKE 'Ssl_version'"
+              );
+
+              assert.ok(cipher[0].Value);
+              assert.match(tlsVersion[0].Value, /^TLSv1\.[23]$/);
+
+              const [grantRows] = await connection.query("SHOW GRANTS");
+
+              const grants = grantRows.map(row =>
+                String(Object.values(row)[0])
+              );
+
+              assert.equal(grants.length, 2);
+
+              assert.ok(grants.some(grant =>
+                /^GRANT USAGE ON \*\.\* TO /i.test(grant)
+              ));
+
+              assert.ok(grants.some(grant =>
+                /^GRANT ALL PRIVILEGES ON `hobbystamp\\_test`\.\* TO /i.test(grant)
+              ));
+
+              assert.ok(grants.every(grant =>
+                !/WITH GRANT OPTION/i.test(grant)
+              ));
+
+              const [tables] = await connection.query(
+                "SELECT TABLE_NAME FROM information_schema.TABLES " +
+                "WHERE TABLE_SCHEMA = DATABASE()"
+              );
+
+              assert.equal(tables.length, 0);
+
+              console.log("Database identity: PASS");
+              console.log("MySQL version: " + identity[0].version);
+              console.log("Authenticated TLS connection: PASS");
+              console.log("TLS version: " + tlsVersion[0].Value);
+              console.log("Secure transport required: PASS");
+              console.log("Test database grant scope: PASS");
+              console.log("Initial database tables: 0");
+            } finally {
+              await connection.end();
+            }
+
+            let insecureConnection;
+            let rejected = false;
+
+            try {
+              const { ssl, ...insecureOptions } = options;
+              insecureConnection = await mysql.createConnection(insecureOptions);
+            } catch (error) {
+              assert.equal(error.errno, 3159);
+              rejected = true;
+            } finally {
+              if (insecureConnection) {
+                await insecureConnection.end();
+              }
+            }
+
+            assert.equal(rejected, true);
+            console.log("Unencrypted connection rejected: PASS");
+          }
+
+          main().catch(error => {
+            console.error(
+              "Database verification failed: " +
+              (error.code || error.name || "UNKNOWN")
+            );
+            process.exitCode = 1;
+          });
+          NODE
+
+      - name: Apply test database migrations
+        timeout-minutes: 5
+        run: npm run test:db:migrate
+
+      - name: Verify migrated test database
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+
+          node --input-type=commonjs <<'NODE'
+          const assert = require("node:assert/strict");
+          const fs = require("node:fs");
+          const mysql = require("mysql2/promise");
+
+          async function main() {
+            const env = process.env;
+
+            assert.equal(env.NODE_ENV, "test");
+            assert.equal(env.TEST_DB_HOST, "127.0.0.1");
+            assert.equal(env.TEST_DB_DATABASE, "hobbystamp_test");
+            assert.equal(env.TEST_DB_USERNAME, "hobbystamp_test_user");
+
+            const connection = await mysql.createConnection({
+              host: env.TEST_DB_HOST,
+              port: Number(env.TEST_DB_PORT),
+              database: env.TEST_DB_DATABASE,
+              user: env.TEST_DB_USERNAME,
+              password: env.TEST_DB_PASSWORD,
+              connectTimeout: 3000,
+              ssl: {
+                ca: fs.readFileSync(env.TEST_DB_SSL_CA_PATH),
+                rejectUnauthorized: true,
+                minVersion: "TLSv1.2"
+              }
+            });
+
+            try {
+              const [identity] = await connection.query(
+                "SELECT DATABASE() AS databaseName, CURRENT_USER() AS accountName"
+              );
+
+              assert.equal(identity[0].databaseName, "hobbystamp_test");
+              assert.equal(identity[0].accountName, "hobbystamp_test_user@%");
+
+              const [cipher] = await connection.query(
+                "SHOW SESSION STATUS LIKE 'Ssl_cipher'"
+              );
+
+              assert.ok(cipher[0].Value);
+
+              const [migrations] = await connection.query(
+                "SELECT name FROM migrations ORDER BY id"
+              );
+
+              assert.equal(migrations.length, 11);
+              assert.equal(new Set(migrations.map(row => row.name)).size, 11);
+
+              const [tables] = await connection.query(
+                "SELECT TABLE_NAME AS tableName " +
+                "FROM information_schema.TABLES " +
+                "WHERE TABLE_SCHEMA = DATABASE() " +
+                "AND TABLE_TYPE = 'BASE TABLE'"
+              );
+
+              assert.equal(tables.length, 15);
+
+              let totalRows = 0;
+
+              for (const table of tables) {
+                if (table.tableName === "migrations") continue;
+
+                const [rows] = await connection.query(
+                  "SELECT COUNT(*) AS total FROM ??",
+                  [table.tableName]
+                );
+
+                totalRows += Number(rows[0].total);
+              }
+
+              assert.equal(totalRows, 0);
+
+              const [locks] = await connection.query(
+                "SELECT IS_FREE_LOCK(?) AS lockFree",
+                ["hobbystamp_test:lifecycle:v1"]
+              );
+
+              assert.equal(Number(locks[0].lockFree), 1);
+
+              console.log("Applied migrations: 11/11");
+              console.log("Database tables: 15/15");
+              console.log("Non-migration rows: 0");
+              console.log("Lifecycle lock released: PASS");
+              console.log("Test database preparation: PASS");
+            } finally {
+              await connection.end();
+            }
+          }
+
+          main().catch(error => {
+            console.error(
+              "Migrated database verification failed: " +
+              (error.code || error.name || "UNKNOWN")
+            );
+            process.exitCode = 1;
+          });
+          NODE
+
+      - name: Prepare test result directory
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          umask 077
+
+          result_directory="$(mktemp -d "$RUNNER_TEMP/hobbystamp-ci-results.XXXXXXXX")"
+          chmod 700 "$result_directory"
+
+          printf 'CI_TEST_RESULTS_DIR=%s\n' "$result_directory" >> "$GITHUB_ENV"
+
+          echo "Test result directory prepared."
+
+      - name: Run unit tests
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+
+          npm run test:unit -- \
+            --reporter=default \
+            --reporter=json \
+            --outputFile.json="$CI_TEST_RESULTS_DIR/unit.json"
+
+      - name: Run integration tests
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+
+          npm run test:integration -- \
+            --reporter=default \
+            --reporter=json \
+            --outputFile.json="$CI_TEST_RESULTS_DIR/integration.json"
+
+      - name: Run smoke tests
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+
+          npm run test:smoke -- \
+            --reporter=default \
+            --reporter=json \
+            --outputFile.json="$CI_TEST_RESULTS_DIR/smoke.json"
+
+      - name: Verify test result completeness
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+
+          node --input-type=commonjs <<'NODE'
+          const assert = require("node:assert/strict");
+          const fs = require("node:fs");
+          const path = require("node:path");
+
+          const directory = process.env.CI_TEST_RESULTS_DIR;
+
+          assert.ok(directory);
+
+          const suites = [
+            { name: "unit", files: 39, tests: 2141 },
+            { name: "integration", files: 79, tests: 881 },
+            { name: "smoke", files: 2, tests: 12 }
+          ];
+
+          const seenFiles = new Set();
+          let totalTests = 0;
+          let totalFiles = 0;
+
+          for (const suite of suites) {
+            const result = JSON.parse(
+              fs.readFileSync(
+                path.join(directory, suite.name + ".json"),
+                "utf8"
+              )
+            );
+
+            assert.equal(result.success, true);
+            assert.equal(result.numTotalTestSuites, suite.files);
+            assert.equal(result.numPassedTestSuites, suite.files);
+            assert.equal(result.numFailedTestSuites, 0);
+
+            assert.equal(result.numTotalTests, suite.tests);
+            assert.equal(result.numPassedTests, suite.tests);
+            assert.equal(result.numFailedTests, 0);
+            assert.equal(result.numPendingTests, 0);
+            assert.equal(result.numTodoTests, 0);
+
+            assert.equal(result.testResults.length, suite.files);
+
+            for (const file of result.testResults) {
+              assert.equal(file.status, "passed");
+
+              const relative = path.relative(
+                process.cwd(),
+                path.resolve(file.name)
+              ).split(path.sep).join("/");
+
+              assert.ok(
+                relative.startsWith("tests/" + suite.name + "/")
+              );
+
+              assert.ok(!seenFiles.has(relative));
+              seenFiles.add(relative);
+            }
+
+            totalTests += result.numPassedTests;
+            totalFiles += result.numPassedTestSuites;
+
+            console.log(
+              suite.name + ": " +
+              result.numPassedTests + "/" + suite.tests +
+              " tests; " +
+              result.numPassedTestSuites + "/" + suite.files +
+              " files"
+            );
+          }
+
+          assert.equal(totalTests, 3034);
+          assert.equal(totalFiles, 120);
+          assert.equal(seenFiles.size, 120);
+
+          console.log("Unique test files: 120/120");
+          console.log("Total tests passed: 3034/3034");
+          console.log("Failed tests: 0");
+          console.log("Skipped or todo tests: 0");
+          console.log("Test result completeness: PASS");
+          NODE
+
+      - name: Verify final test database state
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+
+          node --input-type=commonjs <<'NODE'
+          const assert = require("node:assert/strict");
+          const fs = require("node:fs");
+          const mysql = require("mysql2/promise");
+
+          async function main() {
+            const env = process.env;
+
+            assert.equal(env.CI, "true");
+            assert.equal(env.NODE_ENV, "test");
+            assert.equal(env.TEST_DB_HOST, "127.0.0.1");
+            assert.equal(env.TEST_DB_PORT, "3306");
+            assert.equal(env.TEST_DB_DATABASE, "hobbystamp_test");
+            assert.equal(env.TEST_DB_USERNAME, "hobbystamp_test_user");
+
+            const connection = await mysql.createConnection({
+              host: env.TEST_DB_HOST,
+              port: Number(env.TEST_DB_PORT),
+              database: env.TEST_DB_DATABASE,
+              user: env.TEST_DB_USERNAME,
+              password: env.TEST_DB_PASSWORD,
+              connectTimeout: 3000,
+              ssl: {
+                ca: fs.readFileSync(env.TEST_DB_SSL_CA_PATH),
+                rejectUnauthorized: true,
+                minVersion: "TLSv1.2"
+              }
+            });
+
+            try {
+              const [identity] = await connection.query(
+                "SELECT DATABASE() AS databaseName, " +
+                "CURRENT_USER() AS accountName"
+              );
+
+              assert.equal(identity[0].databaseName, "hobbystamp_test");
+              assert.equal(identity[0].accountName, "hobbystamp_test_user@%");
+
+              const [cipher] = await connection.query(
+                "SHOW SESSION STATUS LIKE 'Ssl_cipher'"
+              );
+
+              assert.ok(cipher[0].Value);
+
+              const [migrations] = await connection.query(
+                "SELECT COUNT(*) AS total FROM migrations"
+              );
+
+              assert.equal(Number(migrations[0].total), 11);
+
+              const [tables] = await connection.query(
+                "SELECT TABLE_NAME AS tableName " +
+                "FROM information_schema.TABLES " +
+                "WHERE TABLE_SCHEMA = DATABASE() " +
+                "AND TABLE_TYPE = 'BASE TABLE'"
+              );
+
+              assert.equal(tables.length, 15);
+
+              let totalRows = 0;
+
+              for (const table of tables) {
+                if (table.tableName === "migrations") continue;
+
+                const [rows] = await connection.query(
+                  "SELECT COUNT(*) AS total FROM ??",
+                  [table.tableName]
+                );
+
+                totalRows += Number(rows[0].total);
+              }
+
+              assert.equal(totalRows, 0);
+
+              const [locks] = await connection.query(
+                "SELECT IS_FREE_LOCK(?) AS lockFree",
+                ["hobbystamp_test:lifecycle:v1"]
+              );
+
+              assert.equal(Number(locks[0].lockFree), 1);
+
+              console.log("Final database identity: PASS");
+              console.log("Final TLS connection: PASS");
+              console.log("Preserved migrations: 11/11");
+              console.log("Preserved tables: 15/15");
+              console.log("Remaining non-migration rows: 0");
+              console.log("Lifecycle lock released: PASS");
+            } finally {
+              await connection.end();
+            }
+          }
+
+          main().catch(error => {
+            console.error(
+              "Final database verification failed: " +
+              (error.code || error.name || "UNKNOWN")
+            );
+            process.exitCode = 1;
+          });
+          NODE
+
+      - name: Remove isolated MySQL
+        timeout-minutes: 2
+        if: ${{ always() }}
+        run: |
+          set -euo pipefail
+
+          if docker container inspect hobbystamp-ci-mysql >/dev/null 2>&1; then
+            purpose="$(docker inspect \
+              --format '{{index .Config.Labels "hobbystamp.purpose"}}' \
+              hobbystamp-ci-mysql)"
+
+            if [[ "$purpose" != "backend-ci" ]]; then
+              echo "Refusing to remove an unexpected container."
+              exit 1
+            fi
+
+            docker rm --force --volumes hobbystamp-ci-mysql
+          fi
