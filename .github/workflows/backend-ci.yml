@@ -524,6 +524,56 @@ jobs:
           const fs = require("node:fs");
           const mysql = require("mysql2/promise");
 
+          function verifySchemaTables(tables) {
+            const expected = [
+              "ai_global_daily_usage",
+              "ai_hobby_analysis_cache",
+              "ai_hobby_data_revisions",
+              "ai_request_locks",
+              "ai_user_daily_usage",
+              "comments",
+              "hobbies",
+              "hobby_records",
+              "idempotency_records",
+              "migrations",
+              "posts",
+              "rate_limit_counters",
+              "refresh_tokens",
+              "stamps",
+              "user_hobbies",
+              "users"
+            ].sort();
+
+            assert.ok(Array.isArray(tables), "SCHEMA_INVALID_RESULT");
+
+            const actual = tables.map(row => row.tableName);
+
+            assert.ok(
+              actual.every(name =>
+                typeof name === "string" &&
+                /^[a-z0-9_]{1,64}$/.test(name)
+              ),
+              "SCHEMA_INVALID_TABLE_NAME"
+            );
+
+            const unique = new Set(actual);
+
+            const missing = expected.filter(name => !unique.has(name));
+            const unexpected = actual.filter(name => !expected.includes(name));
+
+            console.log("Expected table count: " + expected.length);
+            console.log("Observed table count: " + actual.length);
+            console.log("Missing tables: " + (missing.join(", ") || "none"));
+            console.log("Unexpected tables: " + (unexpected.join(", ") || "none"));
+
+            assert.equal(unique.size, actual.length, "SCHEMA_DUPLICATE_TABLE");
+            assert.equal(missing.length, 0, "SCHEMA_MISSING_TABLE");
+            assert.equal(unexpected.length, 0, "SCHEMA_UNEXPECTED_TABLE");
+            assert.deepEqual([...actual].sort(), expected, "SCHEMA_TABLE_SET_MISMATCH");
+
+            console.log("Exact database schema contract: PASS");
+          }
+
           async function main() {
             const env = process.env;
 
@@ -576,7 +626,7 @@ jobs:
               );
 
               console.log("Observed table count: " + tables.length);
-              assert.equal(tables.length, 15, "MIGRATED_DB_CHECK_10");
+              verifySchemaTables(tables);
 
               let totalRows = 0;
 
@@ -603,7 +653,7 @@ jobs:
               assert.equal(Number(locks[0].lockFree), 1, "MIGRATED_DB_CHECK_12");
 
               console.log("Applied migrations: 11/11");
-              console.log("Database tables: 15/15");
+              console.log("Database tables: 16/16");
               console.log("Non-migration rows: 0");
               console.log("Lifecycle lock released: PASS");
               console.log("Test database preparation: PASS");
@@ -615,9 +665,9 @@ jobs:
           main().catch(error => {
             if (
               error.code === "ERR_ASSERTION" &&
-              /^(MIGRATED_DB|FINAL_DB)_CHECK_[0-9]{2}$/.test(error.message)
+              /^(?:(?:MIGRATED_DB|FINAL_DB)_CHECK_[0-9]{2}|SCHEMA_[A-Z_]+)(?:\s|$)/.test(error.message)
             ) {
-              console.error("Failed assertion: " + error.message);
+              console.error("Failed assertion: " + error.message.match(/^(?:(?:MIGRATED_DB|FINAL_DB)_CHECK_[0-9]{2}|SCHEMA_[A-Z_]+)/)[0]);
             }
             console.error(
               "Migrated database verification failed: " +
@@ -764,6 +814,56 @@ jobs:
           const fs = require("node:fs");
           const mysql = require("mysql2/promise");
 
+          function verifySchemaTables(tables) {
+            const expected = [
+              "ai_global_daily_usage",
+              "ai_hobby_analysis_cache",
+              "ai_hobby_data_revisions",
+              "ai_request_locks",
+              "ai_user_daily_usage",
+              "comments",
+              "hobbies",
+              "hobby_records",
+              "idempotency_records",
+              "migrations",
+              "posts",
+              "rate_limit_counters",
+              "refresh_tokens",
+              "stamps",
+              "user_hobbies",
+              "users"
+            ].sort();
+
+            assert.ok(Array.isArray(tables), "SCHEMA_INVALID_RESULT");
+
+            const actual = tables.map(row => row.tableName);
+
+            assert.ok(
+              actual.every(name =>
+                typeof name === "string" &&
+                /^[a-z0-9_]{1,64}$/.test(name)
+              ),
+              "SCHEMA_INVALID_TABLE_NAME"
+            );
+
+            const unique = new Set(actual);
+
+            const missing = expected.filter(name => !unique.has(name));
+            const unexpected = actual.filter(name => !expected.includes(name));
+
+            console.log("Expected table count: " + expected.length);
+            console.log("Observed table count: " + actual.length);
+            console.log("Missing tables: " + (missing.join(", ") || "none"));
+            console.log("Unexpected tables: " + (unexpected.join(", ") || "none"));
+
+            assert.equal(unique.size, actual.length, "SCHEMA_DUPLICATE_TABLE");
+            assert.equal(missing.length, 0, "SCHEMA_MISSING_TABLE");
+            assert.equal(unexpected.length, 0, "SCHEMA_UNEXPECTED_TABLE");
+            assert.deepEqual([...actual].sort(), expected, "SCHEMA_TABLE_SET_MISMATCH");
+
+            console.log("Exact database schema contract: PASS");
+          }
+
           async function main() {
             const env = process.env;
 
@@ -817,7 +917,7 @@ jobs:
               );
 
               console.log("Observed table count: " + tables.length);
-              assert.equal(tables.length, 15, "FINAL_DB_CHECK_11");
+              verifySchemaTables(tables);
 
               let totalRows = 0;
 
@@ -857,9 +957,9 @@ jobs:
           main().catch(error => {
             if (
               error.code === "ERR_ASSERTION" &&
-              /^(MIGRATED_DB|FINAL_DB)_CHECK_[0-9]{2}$/.test(error.message)
+              /^(?:(?:MIGRATED_DB|FINAL_DB)_CHECK_[0-9]{2}|SCHEMA_[A-Z_]+)(?:\s|$)/.test(error.message)
             ) {
-              console.error("Failed assertion: " + error.message);
+              console.error("Failed assertion: " + error.message.match(/^(?:(?:MIGRATED_DB|FINAL_DB)_CHECK_[0-9]{2}|SCHEMA_[A-Z_]+)/)[0]);
             }
             console.error(
               "Final database verification failed: " +
