@@ -730,9 +730,81 @@ jobs:
           const fs = require("node:fs");
           const path = require("node:path");
 
+          function verifyResult(result, suite, root, seenFiles) {
+            const prefix = suite.name.toUpperCase();
+
+            assert.equal(result.success, true, prefix + "_SUCCESS");
+
+            assert.ok(
+              Number.isSafeInteger(result.numTotalTestSuites) &&
+              result.numTotalTestSuites > 0,
+              prefix + "_SUITE_COUNT"
+            );
+
+            assert.equal(
+              result.numPassedTestSuites,
+              result.numTotalTestSuites,
+              prefix + "_PASSED_SUITES"
+            );
+
+            assert.equal(result.numFailedTestSuites, 0, prefix + "_FAILED_SUITES");
+
+            assert.equal(result.numTotalTests, suite.tests, prefix + "_TOTAL_TESTS");
+            assert.equal(result.numPassedTests, suite.tests, prefix + "_PASSED_TESTS");
+            assert.equal(result.numFailedTests, 0, prefix + "_FAILED_TESTS");
+            assert.equal(result.numPendingTests, 0, prefix + "_PENDING_TESTS");
+            assert.equal(result.numTodoTests, 0, prefix + "_TODO_TESTS");
+
+            assert.ok(Array.isArray(result.testResults), prefix + "_FILE_RESULTS");
+
+            assert.equal(
+              result.testResults.length,
+              suite.files,
+              prefix + "_FILE_COUNT"
+            );
+
+            let countedTests = 0;
+
+            for (const file of result.testResults) {
+              assert.equal(file.status, "passed", prefix + "_FILE_STATUS");
+              assert.equal(typeof file.name, "string", prefix + "_FILE_NAME");
+
+              const relative = path.relative(
+                root,
+                path.resolve(root, file.name)
+              ).split(path.sep).join("/");
+
+              assert.ok(
+                relative.startsWith("tests/" + suite.name + "/"),
+                prefix + "_FILE_SCOPE"
+              );
+
+              assert.ok(!seenFiles.has(relative), prefix + "_DUPLICATE_FILE");
+              seenFiles.add(relative);
+
+              assert.ok(
+                Array.isArray(file.assertionResults),
+                prefix + "_ASSERTION_RESULTS"
+              );
+
+              for (const test of file.assertionResults) {
+                assert.equal(test.status, "passed", prefix + "_TEST_STATUS");
+                countedTests++;
+              }
+            }
+
+            assert.equal(countedTests, suite.tests, prefix + "_COUNTED_TESTS");
+
+            return {
+              tests: result.numPassedTests,
+              files: result.testResults.length,
+              suites: result.numPassedTestSuites
+            };
+          }
+
           const directory = process.env.CI_TEST_RESULTS_DIR;
 
-          assert.ok(directory);
+          assert.ok(directory, "RESULT_DIRECTORY_MISSING");
 
           const suites = [
             { name: "unit", files: 39, tests: 2141 },
@@ -741,8 +813,10 @@ jobs:
           ];
 
           const seenFiles = new Set();
+
           let totalTests = 0;
           let totalFiles = 0;
+          let totalSuites = 0;
 
           for (const suite of suites) {
             const result = JSON.parse(
@@ -752,51 +826,30 @@ jobs:
               )
             );
 
-            assert.equal(result.success, true);
-            assert.equal(result.numTotalTestSuites, suite.files);
-            assert.equal(result.numPassedTestSuites, suite.files);
-            assert.equal(result.numFailedTestSuites, 0);
+            const verified = verifyResult(
+              result,
+              suite,
+              process.cwd(),
+              seenFiles
+            );
 
-            assert.equal(result.numTotalTests, suite.tests);
-            assert.equal(result.numPassedTests, suite.tests);
-            assert.equal(result.numFailedTests, 0);
-            assert.equal(result.numPendingTests, 0);
-            assert.equal(result.numTodoTests, 0);
-
-            assert.equal(result.testResults.length, suite.files);
-
-            for (const file of result.testResults) {
-              assert.equal(file.status, "passed");
-
-              const relative = path.relative(
-                process.cwd(),
-                path.resolve(file.name)
-              ).split(path.sep).join("/");
-
-              assert.ok(
-                relative.startsWith("tests/" + suite.name + "/")
-              );
-
-              assert.ok(!seenFiles.has(relative));
-              seenFiles.add(relative);
-            }
-
-            totalTests += result.numPassedTests;
-            totalFiles += result.numPassedTestSuites;
+            totalTests += verified.tests;
+            totalFiles += verified.files;
+            totalSuites += verified.suites;
 
             console.log(
               suite.name + ": " +
-              result.numPassedTests + "/" + suite.tests +
-              " tests; " +
-              result.numPassedTestSuites + "/" + suite.files +
-              " files"
+              verified.tests + "/" + suite.tests + " tests; " +
+              verified.files + "/" + suite.files + " files; " +
+              verified.suites + " passed suites"
             );
           }
 
-          assert.equal(totalTests, 3034);
-          assert.equal(totalFiles, 120);
-          assert.equal(seenFiles.size, 120);
+          assert.equal(totalTests, 3034, "TOTAL_TEST_COUNT");
+          assert.equal(totalFiles, 120, "TOTAL_FILE_COUNT");
+          assert.equal(seenFiles.size, 120, "UNIQUE_FILE_COUNT");
 
+          console.log("Passed suites: " + totalSuites);
           console.log("Unique test files: 120/120");
           console.log("Total tests passed: 3034/3034");
           console.log("Failed tests: 0");
