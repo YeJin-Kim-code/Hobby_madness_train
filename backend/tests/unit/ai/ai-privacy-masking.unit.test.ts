@@ -610,3 +610,79 @@ describe("AI privacy masking policy", () => {
     });
   });
 });
+
+
+describe("AI privacy long input regression", () => {
+  it("preserves long text without an email separator", () => {
+    const value = "a".repeat(100000);
+    expect(maskAiPersonalInformation(value)).toBe(value);
+  });
+
+  it("masks an email with a long local part", () => {
+    const value = "a".repeat(100000) + "@example.com";
+    expect(maskAiPersonalInformation(value)).toBe("[EMAIL]");
+  });
+
+  it("preserves a long malformed email candidate", () => {
+    const value = "a".repeat(100000) + "@invalid";
+    expect(maskAiPersonalInformation(value)).toBe(value);
+  });
+
+  it("masks adjacent email candidates consistently", () => {
+    const value = "a@example.com@another.org";
+    expect(maskAiPersonalInformation(value))
+      .toBe("[EMAIL]@another.org");
+  });
+
+  it("preserves Unicode and masks email boundaries", () => {
+    const value =
+      "\uAC00" + "test@example.com" + "\u{1F680}";
+
+    expect(maskAiPersonalInformation(value))
+      .toBe("\uAC00[EMAIL]\u{1F680}");
+  });
+});
+
+import {
+    describe as describeEmailBoundary,
+    it as itEmailBoundary,
+    expect as expectEmailBoundary
+} from "vitest";
+
+import {
+    maskAiPersonalInformation as maskEmailBoundary
+} from "../../../src/utils/ai-privacy.util";
+
+describeEmailBoundary("Adjacent email masking regression", () => {
+    itEmailBoundary("masks adjacent emails separated by plus", () => {
+        expectEmailBoundary(
+            maskEmailBoundary("a@example.com+foo@example.org")
+        ).toBe("[EMAIL][EMAIL]");
+    });
+
+    itEmailBoundary("masks adjacent emails separated by exclamation", () => {
+        expectEmailBoundary(
+            maskEmailBoundary("a@example.com!foo@example.org")
+        ).toBe("[EMAIL][EMAIL]");
+    });
+
+    itEmailBoundary("masks three adjacent emails", () => {
+        expectEmailBoundary(
+            maskEmailBoundary("a@example.com+b@example.org+c@example.net")
+        ).toBe("[EMAIL][EMAIL][EMAIL]");
+    });
+
+    itEmailBoundary("preserves unmatched at-sign suffixes", () => {
+        expectEmailBoundary(
+            maskEmailBoundary("a@example.com@another.org")
+        ).toBe("[EMAIL]@another.org");
+    });
+
+    itEmailBoundary("preserves long malformed email text", () => {
+        const input = "a".repeat(100000) + "@invalid";
+
+        expectEmailBoundary(
+            maskEmailBoundary(input)
+        ).toBe(input);
+    });
+});

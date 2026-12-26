@@ -1,3 +1,4 @@
+import { loadTestEnvironment, resolveTestDatabaseCaPath } from "../setup/test-env.setup";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -47,9 +48,7 @@ export function useRealTestApplication() {
     const nativeDotenv: typeof import("dotenv") =
       loadCompiled("dotenv");
 
-    const raw = nativeDotenv.parse(
-      fs.readFileSync(".env.test")
-    );
+    const raw = loadTestEnvironment();
 
     const config = parseTestEnvironment(raw);
 
@@ -78,6 +77,12 @@ export function useRealTestApplication() {
 
     process.env = {
       ...preserved,
+      ...raw,
+      ...(originalEnv.CI === "true"
+        ? { CI: "true" }
+        : originalEnv.TEST_ENV_FILE !== undefined
+          ? { TEST_ENV_FILE: originalEnv.TEST_ENV_FILE }
+          : {}),
       NODE_ENV: "test",
       DB_HOST: config.TEST_DB_HOST,
       DB_PORT: config.TEST_DB_PORT,
@@ -85,8 +90,7 @@ export function useRealTestApplication() {
       DB_USERNAME: config.TEST_DB_USERNAME,
       DB_USER: config.TEST_DB_USERNAME,
       DB_PASSWORD: config.TEST_DB_PASSWORD,
-      DB_SSL_CA_PATH:
-        "C:/ProgramData/MySQL/MySQL Server 8.0/Data/ca.pem",
+      DB_SSL_CA_PATH: resolveTestDatabaseCaPath(raw),
       JWT_SECRET: config.TEST_JWT_SECRET,
       JWT_ISSUER: "hobbystamp-integration-test",
       JWT_AUDIENCE: "hobbystamp-test-client",

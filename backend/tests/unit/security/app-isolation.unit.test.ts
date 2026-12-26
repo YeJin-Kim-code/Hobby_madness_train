@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
-import { parse } from "dotenv";
 import { describe, expect, it } from "vitest";
 
 import {
-  parseTestEnvironment
+  loadTestEnvironment,
+  parseTestEnvironment,
+  resolveTestDatabaseCaPath
 } from "../../setup/test-env.setup";
 
 const appSource = readFileSync(
@@ -50,11 +51,7 @@ describe("Express app and server isolation", () => {
   });
 
   it("imports the compiled app without startup side effects", () => {
-    const raw = parse(
-      readFileSync(
-        resolve(process.cwd(), ".env.test")
-      )
-    );
+    const raw = loadTestEnvironment();
 
     const config = parseTestEnvironment(raw);
 
@@ -120,6 +117,7 @@ describe("Express app and server isolation", () => {
       DB_USERNAME: config.TEST_DB_USERNAME,
       DB_USER: config.TEST_DB_USERNAME,
       DB_PASSWORD: config.TEST_DB_PASSWORD,
+      DB_SSL_CA_PATH: resolveTestDatabaseCaPath(raw),
       JWT_SECRET: config.TEST_JWT_SECRET,
       JWT_ISSUER: "hobbystamp-isolation-test",
       JWT_AUDIENCE: "hobbystamp-test-client",

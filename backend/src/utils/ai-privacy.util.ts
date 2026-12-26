@@ -1,5 +1,5 @@
 const EMAIL_PATTERN =
-    /[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+/gi;
+    /[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+(?:@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+)?/gi;
 
 const IDENTIFIER_PATTERN =
     /(?<!\d)\d{6}[- ]?[1-8]\d{6}(?!\d)/g;
@@ -11,7 +11,7 @@ export function maskAiPersonalInformation(
     value: string,
 ): string {
     return value
-        .replace(EMAIL_PATTERN, "[EMAIL]")
+        .replace(EMAIL_PATTERN, (match) => match.includes("@") ? "[EMAIL]" : match)
         .replace(IDENTIFIER_PATTERN, "[IDENTIFIER]")
         .replace(PHONE_PATTERN, "[PHONE]");
 }

@@ -57,9 +57,38 @@ export function assertSafeTestDatabaseOptions(
   }
 }
 
+
+export function getAllowedTestDatabaseAccounts(
+  env?: Record<string, string | undefined>
+): readonly string[] {
+  let allowDockerAccount = false;
+
+  if (env !== undefined) {
+    parseTestEnvironment(env);
+    const flag = env.TEST_DB_ALLOW_DOCKER_ACCOUNT;
+    if (flag !== undefined && flag !== "true" && flag !== "false") {
+      throw new Error("Invalid Docker account policy");
+    }
+    allowDockerAccount = flag === "true";
+  }
+
+  const accounts = [
+    TEST_DATABASE_USER + "@localhost",
+    TEST_DATABASE_USER + "@127.0.0.1"
+  ];
+
+  if (allowDockerAccount) {
+    accounts.push(TEST_DATABASE_USER + "@%");
+  }
+
+  return Object.freeze(accounts);
+}
+
 export function assertSafeConnectedDatabase(
-  rows: unknown
+  rows: unknown,
+  env?: Record<string, string | undefined>
 ): void {
+
   if (
     !Array.isArray(rows) ||
     rows.length !== 1 ||
@@ -79,12 +108,7 @@ export function assertSafeConnectedDatabase(
     );
   }
 
-  if (
-    row.accountName !==
-      TEST_DATABASE_USER + "@localhost" &&
-    row.accountName !==
-      TEST_DATABASE_USER + "@127.0.0.1"
-  ) {
+  if (typeof row.accountName !== "string" || !getAllowedTestDatabaseAccounts(env).includes(row.accountName)) {
     throw new Error(
       "Connected account is not the test account"
     );
@@ -114,7 +138,7 @@ export async function initializeSafeTestDatabase(
       "CURRENT_USER() AS accountName"
     );
 
-    assertSafeConnectedDatabase(rows);
+    assertSafeConnectedDatabase(rows, env);
 
     return dataSource;
   } catch {

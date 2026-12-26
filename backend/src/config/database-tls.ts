@@ -35,8 +35,19 @@ export function resolveDatabaseTls(host: string) {
     };
   }
 
+  const localCaPath =
+    process.env.NODE_ENV === "test"
+      ? process.env.DB_SSL_CA_PATH?.trim()
+      : LOCAL_CA_PATH;
+
+  if (!localCaPath) {
+    throw new Error(
+      "Test database TLS CA configuration is required"
+    );
+  }
+
   return {
-    ca: readFileSync(LOCAL_CA_PATH),
+    ca: readFileSync(localCaPath),
     rejectUnauthorized: true,
     verifyIdentity: false,
     minVersion: "TLSv1.2" as const,

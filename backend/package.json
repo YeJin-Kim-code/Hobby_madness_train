@@ -19,10 +19,12 @@
     "test:smoke": "vitest run tests/smoke",
     "test:watch": "vitest",
     "test:typecheck": "tsc --project tsconfig.test.json --noEmit",
-    "test:ci": "npm run test:typecheck && npm test",
+    "test:ci": "npm run typecheck:all && npm test",
     "test:coverage": "vitest run --coverage",
     "test:db:migrate": "npm run build && ts-node --project tsconfig.test.json tests/setup/test-db-migration.setup.ts",
-    "test:db:clean": "ts-node --project tsconfig.test.json tests/setup/test-db-cleanup.setup.ts"
+    "test:db:clean": "ts-node --project tsconfig.test.json tests/setup/test-db-cleanup.setup.ts",
+    "typecheck": "tsc --project tsconfig.json --noEmit",
+    "typecheck:all": "npm run typecheck && npm run test:typecheck"
   },
   "keywords": [],
   "author": "",
@@ -56,5 +58,10 @@
     "ts-node": "10.9.2",
     "typescript": "^6.0.3",
     "vitest": "5.1.2"
-  }
+  },
+  "engines": {
+    "node": "22.23.2",
+    "npm": "10.9.8"
+  },
+  "packageManager": "npm@10.9.8"
 }
