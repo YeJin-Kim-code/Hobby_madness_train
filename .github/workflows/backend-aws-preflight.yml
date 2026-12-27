@@ -1,0 +1,339 @@
+name: Backend AWS Preflight
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/day8-backend-cicd
+    paths:
+      - .github/workflows/backend-aws-preflight.yml
+
+permissions: {}
+
+concurrency:
+  group: hobbystamp-backend-aws-preflight
+  cancel-in-progress: false
+
+jobs:
+  aws-preflight:
+    if: github.ref == 'refs/heads/feature/day8-backend-cicd'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    environment: backend-preflight
+
+    permissions:
+      id-token: write
+
+    defaults:
+      run:
+        shell: bash
+
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+      BACKEND_INSTANCE_ID: ${{ vars.BACKEND_INSTANCE_ID }}
+      AWS_PAGER: ""
+      AWS_CLI_AUTO_PROMPT: "off"
+      AWS_EC2_METADATA_DISABLED: "true"
+
+    steps:
+      - name: Verify runtime and deployment configuration
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+
+          command -v aws >/dev/null
+          command -v python3 >/dev/null
+
+          aws --version
+
+          test "$AWS_REGION" = "ap-northeast-2"
+
+          test "$AWS_ROLE_ARN" = \
+            "arn:aws:iam::719535286551:role/HobbyStampBackendPreflightRole"
+
+          test "$BACKEND_INSTANCE_ID" = \
+            "i-0ee900f3c776318eb"
+
+          test "$GITHUB_REF" = \
+            "refs/heads/feature/day8-backend-cicd"
+
+          test -z "${AWS_ACCESS_KEY_ID:-}"
+          test -z "${AWS_SECRET_ACCESS_KEY:-}"
+          test -z "${AWS_SESSION_TOKEN:-}"
+          test -z "${AWS_PROFILE:-}"
+          test -z "${AWS_DEFAULT_PROFILE:-}"
+          test -z "${AWS_WEB_IDENTITY_TOKEN_FILE:-}"
+
+          echo "Runtime configuration: PASS"
+          echo "Existing AWS credentials: NONE"
+
+      - name: Verify OIDC identity and SSM read-only access
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import subprocess
+          import tempfile
+          import urllib.parse
+          import urllib.request
+
+          EXPECTED_ACCOUNT = "719535286551"
+          EXPECTED_ROLE = "HobbyStampBackendPreflightRole"
+          EXPECTED_REGION = "ap-northeast-2"
+          EXPECTED_INSTANCE = "i-0ee900f3c776318eb"
+
+          def require(condition, name):
+              if not condition:
+                  raise RuntimeError(name)
+              print(f"{name}: PASS", flush=True)
+
+          def aws_json(args, env):
+              result = subprocess.run(
+                  ["aws", "--no-cli-pager", "--region",
+                   EXPECTED_REGION, *args, "--output", "json"],
+                  env=env,
+                  capture_output=True,
+                  text=True,
+                  timeout=45,
+                  check=False,
+              )
+              if result.returncode != 0:
+                  raise RuntimeError(
+                      f"AWS API failed: {args[0]}/{args[1]}"
+                  )
+              return json.loads(result.stdout)
+
+          def mask(value):
+              if not isinstance(value, str) or not value:
+                  raise RuntimeError("Missing credential field")
+              print(f"::add-mask::{value}", flush=True)
+
+          try:
+              request_url = os.environ[
+                  "ACTIONS_ID_TOKEN_REQUEST_URL"
+              ]
+              request_token = os.environ[
+                  "ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+              ]
+
+              parsed = urllib.parse.urlsplit(request_url)
+
+              require(
+                  parsed.scheme == "https"
+                  and parsed.hostname is not None
+                  and parsed.hostname.endswith(
+                      ".actions.githubusercontent.com"
+                  )
+                  and parsed.username is None
+                  and parsed.password is None,
+                  "OIDC request endpoint",
+              )
+
+              query = [
+                  (key, value)
+                  for key, value in urllib.parse.parse_qsl(
+                      parsed.query, keep_blank_values=True
+                  )
+                  if key != "audience"
+              ]
+
+              query.append(
+                  ("audience", "sts.amazonaws.com")
+              )
+
+              url = urllib.parse.urlunsplit(
+                  parsed._replace(
+                      query=urllib.parse.urlencode(query)
+                  )
+              )
+
+              class NoRedirect(urllib.request.HTTPRedirectHandler):
+                  def redirect_request(self, *args, **kwargs):
+                      raise RuntimeError("OIDC redirect blocked")
+
+              request = urllib.request.Request(
+                  url,
+                  headers={
+                      "Authorization": f"Bearer {request_token}",
+                      "Accept": "application/json",
+                  },
+              )
+
+              opener = urllib.request.build_opener(NoRedirect())
+
+              with opener.open(request, timeout=20) as response:
+                  token = json.load(response)["value"]
+
+              mask(token)
+
+              require(
+                  len(token.split(".")) == 3,
+                  "OIDC token received",
+              )
+
+              session_name = (
+                  "hobbystamp-preflight-"
+                  + os.environ["GITHUB_RUN_ID"]
+                  + "-"
+                  + os.environ["GITHUB_RUN_ATTEMPT"]
+              )
+
+              base_env = {
+                  key: value
+                  for key, value in os.environ.items()
+                  if not key.startswith("AWS_")
+                  and key not in (
+                      "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+                      "ACTIONS_ID_TOKEN_REQUEST_URL",
+                  )
+              }
+
+              base_env.update({
+                  "AWS_REGION": EXPECTED_REGION,
+                  "AWS_DEFAULT_REGION": EXPECTED_REGION,
+                  "AWS_EC2_METADATA_DISABLED": "true",
+                  "AWS_PAGER": "",
+                  "AWS_CLI_AUTO_PROMPT": "off",
+                  "AWS_STS_REGIONAL_ENDPOINTS": "regional",
+              })
+
+              with tempfile.TemporaryDirectory(
+                  prefix="hobbystamp-oidc-"
+              ) as temp:
+                  root = pathlib.Path(temp)
+
+                  token_path = root / "oidc-token"
+                  token_path.write_text(token, encoding="utf-8")
+                  token_path.chmod(0o600)
+
+                  empty_config = root / "config"
+                  empty_credentials = root / "credentials"
+
+                  empty_config.touch(mode=0o600)
+                  empty_credentials.touch(mode=0o600)
+
+                  base_env["AWS_CONFIG_FILE"] = str(empty_config)
+                  base_env["AWS_SHARED_CREDENTIALS_FILE"] = str(
+                      empty_credentials
+                  )
+
+                  assumed = aws_json(
+                      [
+                          "sts",
+                          "assume-role-with-web-identity",
+                          "--role-arn",
+                          os.environ["AWS_ROLE_ARN"],
+                          "--role-session-name",
+                          session_name,
+                          "--web-identity-token",
+                          "file://" + str(token_path),
+                          "--duration-seconds",
+                          "900",
+                      ],
+                      base_env,
+                  )
+
+                  token_path.unlink()
+
+                  credentials = assumed["Credentials"]
+
+                  for key in (
+                      "AccessKeyId",
+                      "SecretAccessKey",
+                      "SessionToken",
+                  ):
+                      mask(credentials[key])
+
+                  session_env = base_env.copy()
+
+                  session_env.update({
+                      "AWS_ACCESS_KEY_ID":
+                          credentials["AccessKeyId"],
+                      "AWS_SECRET_ACCESS_KEY":
+                          credentials["SecretAccessKey"],
+                      "AWS_SESSION_TOKEN":
+                          credentials["SessionToken"],
+                  })
+
+                  print("OIDC STS exchange: PASS")
+                  print("Requested credential duration: 900 seconds")
+
+                  identity = aws_json(
+                      ["sts", "get-caller-identity"],
+                      session_env,
+                  )
+
+                  expected_arn = (
+                      f"arn:aws:sts::{EXPECTED_ACCOUNT}:"
+                      f"assumed-role/{EXPECTED_ROLE}/{session_name}"
+                  )
+
+                  require(
+                      identity["Account"] == EXPECTED_ACCOUNT,
+                      "Expected AWS account",
+                  )
+
+                  require(
+                      identity["Arn"] == expected_arn,
+                      "Expected preflight assumed role",
+                  )
+
+                  info = aws_json(
+                      [
+                          "ssm",
+                          "describe-instance-information",
+                          "--filters",
+                          "Key=InstanceIds,Values="
+                          + EXPECTED_INSTANCE,
+                      ],
+                      session_env,
+                  )
+
+                  instances = info["InstanceInformationList"]
+
+                  require(
+                      len(instances) == 1,
+                      "Exact managed instance count",
+                  )
+
+                  instance = instances[0]
+
+                  require(
+                      instance["InstanceId"] == EXPECTED_INSTANCE,
+                      "Expected managed instance",
+                  )
+
+                  require(
+                      instance["PingStatus"] == "Online",
+                      "SSM managed instance online",
+                  )
+
+                  require(
+                      instance["PlatformType"] == "Linux",
+                      "Expected managed instance platform",
+                  )
+
+                  session_env.clear()
+                  credentials.clear()
+                  assumed.clear()
+
+              print("OIDC temporary token file removed: PASS")
+              print("OIDC authentication: PASS")
+              print("SSM read-only verification: PASS")
+              print("SSM commands executed: 0")
+              print("Production deployments: 0")
+
+          except Exception as error:
+              print(
+                  "::error::AWS preflight failed: "
+                  + type(error).__name__,
+                  flush=True,
+              )
+              raise SystemExit(1)
+          PY
