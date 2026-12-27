@@ -1083,3 +1083,545 @@ jobs:
 
             docker rm --force --volumes hobbystamp-ci-mysql
           fi
+
+
+      - name: Generate backend release artifact
+        id: backend_release
+        if: ${{ success() }}
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          umask 077
+
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(node --version)" = "v22.23.2"
+          test "$(npm --version)" = "10.9.8"
+
+          test -f dist/server.js
+          test -f scripts/package-release.py
+          test -f scripts/build-release.py
+
+          release_directory="$(mktemp -d "$RUNNER_TEMP/hobbystamp-backend-release.XXXXXXXX")"
+          chmod 700 "$release_directory"
+
+          release_id="${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          env -i \
+            PATH="$PATH" \
+            HOME="$HOME" \
+            LANG=C.UTF-8 \
+            LC_ALL=C.UTF-8 \
+            python3 -B scripts/build-release.py \
+              --backend "$PWD" \
+              --output-dir "$release_directory" \
+              --commit-sha "$GITHUB_SHA" \
+              --run-id "$GITHUB_RUN_ID" \
+              --run-attempt "$GITHUB_RUN_ATTEMPT" \
+              --node-version "$(node --version)" \
+              --npm-version "$(npm --version)" \
+              --git "$(command -v git)"
+
+          archive_name="backend-${release_id}.tar.gz"
+
+          test -s "$release_directory/$archive_name"
+          test -s "$release_directory/$archive_name.sha256"
+
+          printf 'release_id=%s\n' "$release_id" >> "$GITHUB_OUTPUT"
+          printf 'release_directory=%s\n' "$release_directory" >> "$GITHUB_OUTPUT"
+          printf 'archive_name=%s\n' "$archive_name" >> "$GITHUB_OUTPUT"
+
+          echo "Backend release generation: PASS"
+          echo "Release output isolated from repository: PASS"
+
+      - name: Verify backend release artifact
+        id: backend_release_verified
+        if: ${{ success() }}
+        timeout-minutes: 2
+        env:
+          RELEASE_ID: ${{ steps.backend_release.outputs.release_id }}
+          RELEASE_DIRECTORY: ${{ steps.backend_release.outputs.release_directory }}
+          ARCHIVE_NAME: ${{ steps.backend_release.outputs.archive_name }}
+        run: |
+          set -euo pipefail
+
+          : "${RELEASE_ID:?Missing release ID}"
+          : "${RELEASE_DIRECTORY:?Missing release directory}"
+          : "${ARCHIVE_NAME:?Missing archive name}"
+
+          case "$RELEASE_DIRECTORY" in
+            "$RUNNER_TEMP"/hobbystamp-backend-release.*) ;;
+            *) echo "Unexpected release directory"; exit 1 ;;
+          esac
+
+          test "$ARCHIVE_NAME" = "backend-${RELEASE_ID}.tar.gz"
+
+          python3 -B <<'PYTHON'
+          import datetime
+          import gzip
+          import hashlib
+          import json
+          import os
+          import re
+          import stat
+          import tarfile
+          from pathlib import Path
+
+          def require(condition, message):
+              if not condition:
+                  raise RuntimeError(message)
+
+          def sha256(data):
+              return hashlib.sha256(data).hexdigest()
+
+          def strict_json(raw):
+              def unique_keys(pairs):
+                  result = {}
+                  for key, value in pairs:
+                      require(key not in result, "Duplicate JSON key")
+                      result[key] = value
+                  return result
+              return json.loads(raw, object_pairs_hook=unique_keys)
+
+          directory = Path(os.environ["RELEASE_DIRECTORY"])
+          archive_name = os.environ["ARCHIVE_NAME"]
+
+          expected_release = (
+              os.environ["GITHUB_SHA"][:12]
+              + "-" + os.environ["GITHUB_RUN_ID"]
+              + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
+          )
+
+          require(
+              os.environ["RELEASE_ID"] == expected_release
+              and archive_name == f"backend-{expected_release}.tar.gz",
+              "Release identity mismatch",
+          )
+
+          require(
+              not directory.is_symlink()
+              and directory.resolve().parent
+              == Path(os.environ["RUNNER_TEMP"]).resolve(),
+              "Invalid artifact directory",
+          )
+
+          archive = directory / archive_name
+          checksum = directory / (archive_name + ".sha256")
+
+          require(
+              {item.name for item in directory.iterdir()}
+              == {archive.name, checksum.name},
+              "Unexpected artifact inventory",
+          )
+
+          for path in (archive, checksum):
+              require(
+                  stat.S_ISREG(path.lstat().st_mode)
+                  and not path.is_symlink(),
+                  "Unexpected artifact file type",
+              )
+
+          require(
+              0 < archive.stat().st_size <= 100 * 1024 * 1024,
+              "Archive size limit exceeded",
+          )
+
+          archive_hash = sha256(archive.read_bytes())
+
+          require(
+              checksum.read_bytes()
+              == f"{archive_hash}  {archive_name}\n".encode("ascii"),
+              "External checksum mismatch",
+          )
+
+          gzip_bytes = 0
+
+          with gzip.open(archive, "rb") as stream:
+              for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                  gzip_bytes += len(chunk)
+                  require(
+                      gzip_bytes <= 220 * 1024 * 1024,
+                      "Decompressed tar size limit exceeded",
+                  )
+
+          patterns = [
+              r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b",
+              r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----",
+              r"\bgsk_[A-Za-z0-9]{20,}\b",
+              r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b",
+              r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",
+              r"\bAIza[A-Za-z0-9_-]{35}\b",
+              r"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b",
+              r"(?i)\b(?:mysql|postgresql|postgres|mongodb(?:\+srv)?|redis|rediss)://[^/\s:@]+:[^/\s@]+@",
+              r"\bxox[baprs]-[A-Za-z0-9-]{15,}\b",
+              r"(?i)\bBearer[ \t]+[A-Za-z0-9._~-]{30,}",
+          ]
+
+          assignment = re.compile(
+              r"""(?ix)\b(DB_PASSWORD|TEST_DB_PASSWORD|JWT_SECRET|TEST_JWT_SECRET|GROQ_API_KEY|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|CLIENT_SECRET|API_KEY|ACCESS_TOKEN|REFRESH_TOKEN)["']?\s*[:=]\s*(["'`])([^"'`\r\n]{4,})\2"""
+          )
+
+          compiled_patterns = [
+              re.compile(pattern)
+              for pattern in patterns
+          ]
+
+          generated_credentials = [
+              os.environ.get(name, "")
+              for name in (
+                  "TEST_DB_PASSWORD",
+                  "TEST_JWT_SECRET",
+                  "MYSQL_ROOT_PASSWORD",
+                  "MYSQL_PASSWORD",
+              )
+          ]
+
+          require(
+              all(
+                  re.fullmatch(r"[0-9a-f]{64}", value)
+                  for value in generated_credentials
+              ),
+              "Missing generated test credential baseline",
+          )
+
+          forbidden = {
+              "src", "tests", "test", "__tests__",
+              "node_modules", "coverage", "fixtures",
+              "mocks", "credentials", "secrets",
+              "certificates", "private",
+              "id_rsa", "id_ed25519",
+              "credentials.json", "secrets.json",
+          }
+
+          allowed_root = {
+              "package.json",
+              "package-lock.json",
+              "release-manifest.json",
+          }
+
+          contents = {}
+          folded_names = set()
+          total_bytes = 0
+          manifest = None
+          package = None
+          lock = None
+
+          with tarfile.open(archive, "r:gz") as bundle:
+              for member in bundle:
+                  name = member.name
+                  parts = name.split("/")
+
+                  require(
+                      len(contents) < 10000,
+                      "Archive member limit exceeded",
+                  )
+
+                  require(
+                      member.isfile()
+                      and not member.issparse()
+                      and member.size >= 0,
+                      "Invalid archive member type",
+                  )
+
+                  require(
+                      member.uid == 0
+                      and member.gid == 0
+                      and member.mode == 0o644
+                      and member.mtime == 0
+                      and member.uname == ""
+                      and member.gname == "",
+                      "Unexpected archive metadata",
+                  )
+
+                  require(
+                      all(
+                          re.fullmatch(
+                              r"[A-Za-z0-9_][A-Za-z0-9_.-]*",
+                              part,
+                          )
+                          and not part.endswith(".")
+                          and part.lower() not in forbidden
+                          and not part.lower().endswith(
+                              (".test.js", ".spec.js")
+                          )
+                          for part in parts
+                      ),
+                      "Unsafe archive path",
+                  )
+
+                  require(
+                      name in allowed_root
+                      or (
+                          name.startswith("dist/")
+                          and Path(name).suffix.lower()
+                          in {".js", ".cjs", ".mjs", ".json"}
+                      ),
+                      "Unexpected archive file",
+                  )
+
+                  require(
+                      name.casefold() not in folded_names,
+                      "Duplicate archive path",
+                  )
+
+                  folded_names.add(name.casefold())
+                  total_bytes += member.size
+
+                  require(
+                      total_bytes <= 200 * 1024 * 1024,
+                      "Archive content limit exceeded",
+                  )
+
+                  with bundle.extractfile(member) as handle:
+                      raw = handle.read()
+
+                  require(
+                      len(raw) == member.size,
+                      "Archive member size mismatch",
+                  )
+
+                  text = raw.decode("utf-8", errors="strict")
+
+                  require(
+                      not any(
+                          pattern.search(text)
+                          for pattern in compiled_patterns
+                      )
+                      and not assignment.search(text),
+                      "Potential sensitive content detected",
+                  )
+
+                  require(
+                      not any(
+                          value in text
+                          for value in generated_credentials
+                      ),
+                      "Generated test credential detected",
+                  )
+
+                  contents[name] = {
+                      "size": len(raw),
+                      "sha256": sha256(raw),
+                  }
+
+                  if name == "release-manifest.json":
+                      manifest = strict_json(raw)
+                  elif name == "package.json":
+                      package = strict_json(raw)
+                  elif name == "package-lock.json":
+                      lock = strict_json(raw)
+
+          require(
+              allowed_root.issubset(contents)
+              and "dist/server.js" in contents,
+              "Required artifact files missing",
+          )
+
+          require(
+              isinstance(manifest, dict)
+              and set(manifest) == {
+                  "schemaVersion", "releaseId", "commitSha",
+                  "runId", "runAttempt", "builtAt",
+                  "nodeVersion", "npmVersion",
+                  "migrationCount", "lockfileSha256", "files",
+              },
+              "Manifest schema mismatch",
+          )
+
+          require(
+              type(manifest["schemaVersion"]) is int
+              and manifest["schemaVersion"] == 1
+              and manifest["releaseId"] == expected_release
+              and manifest["commitSha"] == os.environ["GITHUB_SHA"]
+              and manifest["runId"] == os.environ["GITHUB_RUN_ID"]
+              and manifest["runAttempt"] == os.environ["GITHUB_RUN_ATTEMPT"]
+              and manifest["nodeVersion"] == "v22.23.2"
+              and manifest["npmVersion"] == "10.9.8",
+              "Manifest identity mismatch",
+          )
+
+          built_at = datetime.datetime.fromisoformat(
+              manifest["builtAt"]
+          )
+
+          require(
+              built_at.utcoffset() == datetime.timedelta(0),
+              "Manifest timestamp is not UTC",
+          )
+
+          require(
+              isinstance(package, dict)
+              and isinstance(lock, dict)
+              and lock.get("lockfileVersion") == 3,
+              "Invalid dependency manifest",
+          )
+
+          lock_root = lock.get("packages", {}).get("")
+
+          require(
+              isinstance(lock_root, dict),
+              "Missing lockfile root package",
+          )
+
+          for field in (
+              "name", "version", "dependencies",
+              "devDependencies", "optionalDependencies",
+              "peerDependencies",
+          ):
+              require(
+                  package.get(field, {}) == lock_root.get(field, {}),
+                  "Dependency manifest mismatch",
+              )
+
+          contents.pop("release-manifest.json")
+
+          entries = manifest["files"]
+
+          require(
+              isinstance(entries, list)
+              and len(entries) == len(contents),
+              "Manifest inventory count mismatch",
+          )
+
+          require(
+              all(
+                  isinstance(entry, dict)
+                  and set(entry) == {"path", "size", "sha256"}
+                  and isinstance(entry["path"], str)
+                  and type(entry["size"]) is int
+                  and entry["size"] >= 0
+                  and isinstance(entry["sha256"], str)
+                  and re.fullmatch(
+                      r"[0-9a-f]{64}", entry["sha256"]
+                  )
+                  for entry in entries
+              ),
+              "Invalid manifest entry",
+          )
+
+          paths = [entry["path"] for entry in entries]
+
+          require(
+              len(set(paths)) == len(entries)
+              and set(paths) == set(contents),
+              "Manifest inventory mismatch",
+          )
+
+          for entry in entries:
+              require(
+                  contents[entry["path"]] == {
+                      "size": entry["size"],
+                      "sha256": entry["sha256"],
+                  },
+                  "Manifest member verification failed",
+              )
+
+          require(
+              manifest["lockfileSha256"]
+              == contents["package-lock.json"]["sha256"],
+              "Lockfile checksum mismatch",
+          )
+
+          migrations = [
+              name for name in contents
+              if name.startswith("dist/migrations/")
+              and name.endswith(".js")
+          ]
+
+          require(
+              len(migrations) == 11
+              and manifest["migrationCount"] == 11,
+              "Migration count mismatch",
+          )
+
+          require(
+              sum(
+                  name.endswith("/migration-data-source.js")
+                  for name in contents
+              ) == 1,
+              "Migration data source missing",
+          )
+
+          print("Release ID:", expected_release)
+          print("Archive SHA256:", archive_hash)
+          print("Archive bytes:", archive.stat().st_size)
+          print("Archive entries:", len(contents) + 1)
+          print("Uncompressed content bytes:", total_bytes)
+          print("Verified member hashes:", len(contents))
+          print("Compiled migrations:", len(migrations))
+          print("Gzip integrity: PASS")
+          print("Archive metadata: PASS")
+          print("Manifest UTC timestamp: PASS")
+          print("Dependency manifest: PASS")
+          print("Secret pattern categories: 11")
+          print("Generated credential comparison: PASS")
+          print("Potential secret findings: 0")
+          print("Manifest integrity: PASS")
+          print("Independent artifact verification: PASS")
+          PYTHON
+
+          (
+            cd "$RELEASE_DIRECTORY"
+            sha256sum --strict --check "$ARCHIVE_NAME.sha256"
+          )
+
+          printf 'verified=true\n' >> "$GITHUB_OUTPUT"
+
+          echo "Backend release security gate: PASS"
+
+
+      - name: Upload verified backend release artifact
+        id: backend_artifact_upload
+        if: ${{ success() && steps.backend_release_verified.outputs.verified == 'true' }}
+        timeout-minutes: 3
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: backend-${{ steps.backend_release.outputs.release_id }}
+          path: |
+            ${{ steps.backend_release.outputs.release_directory }}/${{ steps.backend_release.outputs.archive_name }}
+            ${{ steps.backend_release.outputs.release_directory }}/${{ steps.backend_release.outputs.archive_name }}.sha256
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+          overwrite: false
+          include-hidden-files: false
+
+      - name: Verify backend artifact upload result
+        if: ${{ success() }}
+        timeout-minutes: 1
+        env:
+          RELEASE_ID: ${{ steps.backend_release.outputs.release_id }}
+          RELEASE_DIRECTORY: ${{ steps.backend_release.outputs.release_directory }}
+          ARCHIVE_NAME: ${{ steps.backend_release.outputs.archive_name }}
+          RELEASE_VERIFIED: ${{ steps.backend_release_verified.outputs.verified }}
+          ARTIFACT_ID: ${{ steps.backend_artifact_upload.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.backend_artifact_upload.outputs.artifact-digest }}
+        run: |
+          set -euo pipefail
+
+          test "$RELEASE_VERIFIED" = "true"
+          test "$RELEASE_ID" = "${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          test "$ARCHIVE_NAME" = "backend-${RELEASE_ID}.tar.gz"
+
+          case "$RELEASE_DIRECTORY" in
+            "$RUNNER_TEMP"/hobbystamp-backend-release.*) ;;
+            *) echo "Unexpected release directory"; exit 1 ;;
+          esac
+
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$ARTIFACT_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+
+          test -s "$RELEASE_DIRECTORY/$ARCHIVE_NAME"
+          test -s "$RELEASE_DIRECTORY/$ARCHIVE_NAME.sha256"
+
+          (
+            cd "$RELEASE_DIRECTORY"
+            sha256sum --strict --check "$ARCHIVE_NAME.sha256"
+          )
+
+          echo "Release ID: $RELEASE_ID"
+          echo "Artifact ID: $ARTIFACT_ID"
+          echo "GitHub artifact digest: $ARTIFACT_DIGEST"
+          echo "Artifact retention requested: 30 days"
+          echo "Local release checksum after upload: PASS"
+          echo "Artifact upload metadata verification: PASS"
+          echo "Production deployment performed: NO"
