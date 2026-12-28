@@ -733,8 +733,8 @@ jobs:
               const tests = read("all-tests.json");
 
               assert.equal(tests.success, true);
-              assert.equal(tests.numTotalTests, 3034);
-              assert.equal(tests.numPassedTests, 3034);
+              assert.equal(tests.numTotalTests, 3051);
+              assert.equal(tests.numPassedTests, 3051);
               assert.equal(tests.numFailedTests, 0);
               assert.equal(tests.numPendingTests, 0);
               assert.equal(tests.numTodoTests, 0);
@@ -751,10 +751,10 @@ jobs:
 
               assert.equal(tests.numFailedTestSuites, 0);
               assert.ok(Array.isArray(tests.testResults));
-              assert.equal(tests.testResults.length, 120);
+              assert.equal(tests.testResults.length, 121);
 
               const expected = {
-                  unit: { files: 39, tests: 2141 },
+                  unit: { files: 40, tests: 2158 },
                   integration: { files: 79, tests: 881 },
                   smoke: { files: 2, tests: 12 }
               };
@@ -794,7 +794,12 @@ jobs:
                   }
               }
 
-              assert.equal(seen.size, 120);
+              assert.equal(seen.size, 121);
+              assert.ok(seen.has("tests/unit/config/deployment-migration-runner.unit.test.ts"));
+              const migrationResult = tests.testResults.find(file => path.relative(sourceRoot, file.name).replace(/\\/g, "/") === "tests/unit/config/deployment-migration-runner.unit.test.ts");
+              assert.ok(migrationResult);
+              assert.equal(migrationResult.assertionResults.length, 17);
+              console.log("Migration advisory lock tests: 17/17 PASS");
 
               for (const [name, group] of Object.entries(groups)) {
                   assert.deepEqual(group, expected[name]);
@@ -807,8 +812,8 @@ jobs:
                   );
               }
 
-              console.log("Total passed tests: 3034/3034");
-              console.log("Unique test files: 120/120");
+              console.log("Total passed tests: 3051/3051");
+              console.log("Unique test files: 121/121");
               console.log("Passed suites:", tests.numPassedTestSuites);
 
               const summary = read("coverage/coverage-summary.json");
@@ -875,7 +880,12 @@ jobs:
                   }
               }
 
-              assert.equal(sources.size, 129);
+              assert.equal(sources.size, 130);
+              assert.ok(sources.has("src/config/deployment-migration-runner.ts"));
+              const migrationCoverage = Object.entries(coverage).find(([filename]) => path.relative(sourceRoot, filename).replace(/\\/g, "/") === "src/config/deployment-migration-runner.ts");
+              assert.ok(migrationCoverage);
+              assert.ok(Object.values(migrationCoverage[1].s).some(n => n > 0));
+              console.log("Migration runner coverage: PASS");
               assert.ok(appStatements > 0);
 
               console.log("Unique TypeScript files:", sources.size);

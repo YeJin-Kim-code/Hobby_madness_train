@@ -4,6 +4,8 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "migration:deploy:status": "node dist/config/deployment-migration-runner.js status",
+    "migration:deploy:run": "node dist/config/deployment-migration-runner.js run",
     "test": "vitest run",
     "dev": "node --watch -r ts-node/register/transpile-only src/server.ts",
     "build": "tsc",
