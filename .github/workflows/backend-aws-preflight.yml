@@ -18,7 +18,7 @@ jobs:
   aws-preflight:
     if: github.ref == 'refs/heads/feature/day8-backend-cicd'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 8
 
     environment: backend-preflight
 
@@ -69,8 +69,8 @@ jobs:
           echo "Runtime configuration: PASS"
           echo "Existing AWS credentials: NONE"
 
-      - name: Verify OIDC identity and SSM read-only access
-        timeout-minutes: 3
+      - name: Verify OIDC identity and execute fixed SSM verification
+        timeout-minutes: 6
         run: |
           set -euo pipefail
 
@@ -80,6 +80,8 @@ jobs:
           import pathlib
           import subprocess
           import tempfile
+          import time
+          import uuid
           import urllib.parse
           import urllib.request
 
@@ -319,6 +321,213 @@ jobs:
                       "Expected managed instance platform",
                   )
 
+                  # Temporary verify-only SSM integration.
+                  # Remove this block after the preflight test.
+
+                  command_response = aws_json(
+                      [
+                          "ssm",
+                          "send-command",
+                          "--document-name",
+                          "HobbyStampBackendVerify",
+                          "--document-version",
+                          "1",
+                          "--instance-ids",
+                          EXPECTED_INSTANCE,
+                          "--timeout-seconds",
+                          "60",
+                          "--comment",
+                          "HobbyStamp verify-only preflight",
+                      ],
+                      session_env,
+                  )
+
+                  command = command_response["Command"]
+                  command_id = command["CommandId"]
+
+                  require(
+                      str(uuid.UUID(command_id)) == command_id,
+                      "SSM command identifier",
+                  )
+
+                  require(
+                      command["DocumentName"]
+                      == "HobbyStampBackendVerify",
+                      "Fixed SSM document",
+                  )
+
+                  require(
+                      command["DocumentVersion"] == "1",
+                      "Fixed SSM document version",
+                  )
+
+                  require(
+                      command["InstanceIds"]
+                      == [EXPECTED_INSTANCE],
+                      "Exact SSM command target",
+                  )
+
+                  print(
+                      f"SSM command ID: {command_id}",
+                      flush=True,
+                  )
+
+                  deadline = time.monotonic() + 210
+
+                  pending_statuses = {
+                      "Pending",
+                      "InProgress",
+                      "Delayed",
+                  }
+
+                  invocation = None
+                  polls = 0
+
+                  while time.monotonic() < deadline:
+
+                      remaining = deadline - time.monotonic()
+
+                      if remaining <= 0:
+                          break
+
+                      result = subprocess.run(
+                          [
+                              "aws",
+                              "--no-cli-pager",
+                              "--region",
+                              EXPECTED_REGION,
+                              "ssm",
+                              "get-command-invocation",
+                              "--command-id",
+                              command_id,
+                              "--instance-id",
+                              EXPECTED_INSTANCE,
+                              "--plugin-name",
+                              "verifyBackend",
+                              "--output",
+                              "json",
+                          ],
+                          env=session_env,
+                          capture_output=True,
+                          text=True,
+                          timeout=min(20, remaining),
+                          check=False,
+                      )
+
+                      polls += 1
+
+                      if result.returncode != 0:
+
+                          if (
+                              "(InvocationDoesNotExist)"
+                              not in result.stderr
+                          ):
+                              raise RuntimeError(
+                                  "SSM invocation lookup failed"
+                              )
+
+                      else:
+
+                          invocation = json.loads(
+                              result.stdout
+                          )
+
+                          require(
+                              invocation["CommandId"]
+                              == command_id,
+                              "Invocation command identity",
+                          )
+
+                          require(
+                              invocation["InstanceId"]
+                              == EXPECTED_INSTANCE,
+                              "Invocation instance identity",
+                          )
+
+                          status = invocation["Status"]
+
+                          print(
+                              f"SSM poll {polls}: {status}",
+                              flush=True,
+                          )
+
+                          if status == "Success":
+                              break
+
+                          if status not in pending_statuses:
+                              raise RuntimeError(
+                                  "SSM verification command failed"
+                              )
+
+                      remaining = deadline - time.monotonic()
+
+                      if remaining > 0:
+                          time.sleep(min(3, remaining))
+
+                  require(
+                      invocation is not None
+                      and invocation["Status"] == "Success",
+                      "SSM command completed successfully",
+                  )
+
+                  require(
+                      invocation["ResponseCode"] == 0,
+                      "SSM command exit code",
+                  )
+
+                  require(
+                      invocation["DocumentName"]
+                      == "HobbyStampBackendVerify"
+                      and invocation["DocumentVersion"] == "1"
+                      and invocation["PluginName"] == "verifyBackend",
+                      "SSM invocation document identity",
+                  )
+
+                  stdout = invocation.get(
+                      "StandardOutputContent", ""
+                  )
+
+                  stderr = invocation.get(
+                      "StandardErrorContent", ""
+                  )
+
+                  lines = set(stdout.splitlines())
+
+                  expected_markers = (
+                      "SSM_VERIFY_GUARD=PASS",
+                      "SSM_VERIFY_MODE=READ_ONLY",
+                      "SSM_VERIFY_USER=ec2-user",
+                      "Verification mode: PASS (READ_ONLY)",
+                      "AUDIT_PERSISTENCE=NOT_CREATED",
+                      "SSM_VERIFY_RESULT=SUCCESS",
+                  )
+
+                  for marker in expected_markers:
+                      require(
+                          marker in lines,
+                          f"Expected marker: {marker}",
+                      )
+
+                  require(
+                      not stderr.strip(),
+                      "SSM standard error empty",
+                  )
+
+                  print(
+                      "SSM verification markers: 6/6 PASS",
+                      flush=True,
+                  )
+
+                  print(
+                      f"SSM invocation polls: {polls}",
+                      flush=True,
+                  )
+
+                  print(
+                      "SSM verify-only execution: PASS",
+                      flush=True,
+                  )
+
                   session_env.clear()
                   credentials.clear()
                   assumed.clear()
@@ -326,7 +535,7 @@ jobs:
               print("OIDC temporary token file removed: PASS")
               print("OIDC authentication: PASS")
               print("SSM read-only verification: PASS")
-              print("SSM commands executed: 0")
+              print("SSM commands executed: 1 (VERIFY_ONLY)")
               print("Production deployments: 0")
 
           except Exception as error:
