@@ -6,8 +6,8 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 suite="$root/tests/deployment"
 source="$root/scripts/deploy-backend.sh"
 
-image="node:22.23.2-bookworm"
-expected_id="sha256:dd5847a04b0deee391fa145f1f4c6d214196668b6bcc7988ebed67249f226844"
+expected_digest="sha256:dd5847a04b0deee391fa145f1f4c6d214196668b6bcc7988ebed67249f226844"
+image="node@$expected_digest"
 
 test -f "$source"
 test -f "$suite/fixture.py"
@@ -17,7 +17,26 @@ if ! docker image inspect "$image" >/dev/null 2>&1; then
 fi
 
 actual_id="$(docker image inspect --format '{{.Id}}' "$image")"
-test "$actual_id" = "$expected_id"
+actual_platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")"
+actual_digests="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image")"
+
+echo "Registry digest expected: $expected_digest"
+echo "Local image ID: $actual_id"
+echo "Image platform: $actual_platform"
+
+if [[ "$actual_platform" != "linux/amd64" ]]; then
+    echo "Unexpected image platform" >&2
+    exit 1
+fi
+
+if ! grep -Fxq -- "node@$expected_digest" <<< "$actual_digests" &&
+   ! grep -Fxq -- "library/node@$expected_digest" <<< "$actual_digests" &&
+   ! grep -Fxq -- "docker.io/library/node@$expected_digest" <<< "$actual_digests"; then
+    echo "Registry digest verification failed" >&2
+    exit 1
+fi
+
+echo "Registry digest verification: PASS"
 
 temp="$(mktemp -d)"
 trap 'rm -rf -- "$temp"' EXIT
@@ -64,6 +83,7 @@ for test_file in "${tests[@]}"; do
 
     output="$(docker run --rm \
         --pull=never \
+        --platform linux/amd64 \
         --network none \
         --read-only \
         --cap-drop ALL \
@@ -74,7 +94,7 @@ for test_file in "${tests[@]}"; do
         --mount "type=bind,source=$suite,target=/probe,readonly" \
         --mount "type=bind,source=$temp,target=/source,readonly" \
         --entrypoint python3 \
-        "$actual_id" -B "/probe/$test_file" 2>&1)" || {
+        "$image" -B "/probe/$test_file" 2>&1)" || {
         printf '%s\n' "$output"
         echo "Deployment test failed: $test_file" >&2
         exit 1
