@@ -25,6 +25,11 @@ concurrency:
 jobs:
   ci:
     name: Backend CI
+    outputs:
+      release_id: ${{ steps.backend_artifact_verified.outputs.release_id }}
+      artifact_id: ${{ steps.backend_artifact_verified.outputs.artifact_id }}
+      artifact_digest: ${{ steps.backend_artifact_verified.outputs.artifact_digest }}
+      archive_sha256: ${{ steps.backend_artifact_verified.outputs.archive_sha256 }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
 
@@ -1601,6 +1606,7 @@ jobs:
           include-hidden-files: false
 
       - name: Verify backend artifact upload result
+        id: backend_artifact_verified
         if: ${{ success() }}
         timeout-minutes: 1
         env:
@@ -1639,4 +1645,26 @@ jobs:
           echo "Artifact retention requested: 30 days"
           echo "Local release checksum after upload: PASS"
           echo "Artifact upload metadata verification: PASS"
+
+          archive_sha256="$(sha256sum -- "$RELEASE_DIRECTORY/$ARCHIVE_NAME")"
+          archive_sha256="${archive_sha256%% *}"
+          [[ "$archive_sha256" =~ ^[0-9a-f]{64}$ ]]
+
+          printf 'release_id=%s\nartifact_id=%s\nartifact_digest=%s\narchive_sha256=%s\n' \
+            "$RELEASE_ID" "$ARTIFACT_ID" "$ARTIFACT_DIGEST" "$archive_sha256" >> "$GITHUB_OUTPUT"
           echo "Production deployment performed: NO"
+
+  cd:
+    name: Call Backend Production CD
+    needs: ci
+    if: ${{ success() && github.run_attempt == '1' && needs.ci.result == 'success' && github.repository_id == '1236020737' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.BACKEND_DEPLOY_ENABLED == 'true' && needs.ci.outputs.release_id != '' && needs.ci.outputs.artifact_id != '' && needs.ci.outputs.artifact_digest != '' && needs.ci.outputs.archive_sha256 != '' }}
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/backend-cd.yml
+    with:
+      release_id: ${{ needs.ci.outputs.release_id }}
+      artifact_id: ${{ needs.ci.outputs.artifact_id }}
+      artifact_digest: ${{ needs.ci.outputs.artifact_digest }}
+      archive_sha256: ${{ needs.ci.outputs.archive_sha256 }}
