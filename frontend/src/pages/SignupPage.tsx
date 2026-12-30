@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import axios from "axios";
+import { getSignupFailureMessage } from "../utils/signup-error";
 
 import { signup } from "../api/auth";
 
@@ -54,41 +54,20 @@ function SignupPage() {
       setLoading(true);
 
       // 백엔드 POST /auth/signup 요청
-      const response = await signup({
+      await signup({
         email,
         password,
         nickname,
       });
 
-      console.log(
-        "회원가입 성공:",
-        response,
-      );
+
 
       alert("회원가입이 완료되었습니다.");
 
       // 회원가입 성공 → 로그인 페이지 이동
-      navigate("/login");
+      navigate("/login", { replace: true });
     } catch (error) {
-      console.error(
-        "회원가입 실패:",
-        error,
-      );
-
-      // Axios에서 발생한 에러인지 확인
-      if (axios.isAxiosError(error)) {
-        const message =
-          error.response?.data?.message;
-
-        setErrorMessage(
-          message ??
-            "회원가입에 실패했습니다.",
-        );
-      } else {
-        setErrorMessage(
-          "알 수 없는 오류가 발생했습니다.",
-        );
-      }
+      setErrorMessage(getSignupFailureMessage(error));
     } finally {
       // 성공 / 실패 여부와 관계없이 실행
       setLoading(false);

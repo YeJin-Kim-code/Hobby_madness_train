@@ -1,5 +1,7 @@
 import {
   Entity,
+  Unique,
+  Check,
   PrimaryGeneratedColumn,
   ManyToOne,
   JoinColumn,
@@ -10,15 +12,17 @@ import { User } from './user.entity';
 import { Hobby } from './hobby.entity';
 
 @Entity('user_hobbies')
+@Unique('UQ_user_hobbies_user_hobby', ['user', 'hobby'])
+@Check('CHK_user_hobbies_is_pinned', '`is_pinned` IN (0, 1)')
 export class UserHobby {
   @PrimaryGeneratedColumn()
   id!: number;
 
-  @ManyToOne(() => User)
+  @ManyToOne(() => User, { nullable: false, onDelete: 'CASCADE' })
   @JoinColumn({ name: 'user_id' })
   user!: User;
 
-  @ManyToOne(() => Hobby)
+  @ManyToOne(() => Hobby, { nullable: false, onDelete: 'CASCADE' })
   @JoinColumn({ name: 'hobby_id' })
   hobby!: Hobby;
 

@@ -1,4 +1,5 @@
 import api from "./client";
+import { withIdempotencyKey } from "./idempotencyConfig";
 
 // ========================================
 // 게시글 작성자
@@ -99,11 +100,13 @@ export const getPost = async (
 
 export const createPost = async (
   data: CreatePostRequest,
+  idempotencyKey: string,
 ): Promise<Post> => {
   const response =
     await api.post<PostResponse>(
       "/posts",
       data,
+      withIdempotencyKey(idempotencyKey),
     );
 
   return response.data.data;
@@ -117,11 +120,13 @@ export const createPost = async (
 export const updatePost = async (
   postId: number,
   data: CreatePostRequest,
+  idempotencyKey: string,
 ): Promise<Post> => {
   const response =
     await api.put<PostResponse>(
       `/posts/${postId}`,
       data,
+      withIdempotencyKey(idempotencyKey),
     );
 
   return response.data.data;
@@ -134,8 +139,10 @@ export const updatePost = async (
 
 export const deletePost = async (
   postId: number,
+  idempotencyKey: string,
 ): Promise<void> => {
   await api.delete(
     `/posts/${postId}`,
+    withIdempotencyKey(idempotencyKey),
   );
 };

@@ -3,6 +3,6 @@ export interface CreateHobbyRecordDto {
   hobbyId: number;
   title: string;
   content: string;
-  activityDate: Date;
+  activityDate: string;
   goalAchieved?: boolean;
 }

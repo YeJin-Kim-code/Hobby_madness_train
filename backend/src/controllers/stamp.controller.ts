@@ -1,9 +1,19 @@
-import { Request, Response } from "express";
+import { AppError } from "../errors/AppError";
+import { ErrorCode } from "../errors/ErrorCode";
+import type { AuthRequest } from "../middlewares/auth.middleware";
+
+import type { Request, Response, NextFunction } from "express";
 import * as stampService from "../services/stamp.service";
 
-export const getMyStamps = async (req: Request, res: Response) => {
+export const getMyStamps = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const userId = (req as any).user.userId;
+    const user = (req as AuthRequest).user;
+
+    if (!user) {
+      throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
+    }
+
+    const userId = user.userId;
 
     const stamps = await stampService.getMyStamps(userId);
 
@@ -12,17 +22,19 @@ export const getMyStamps = async (req: Request, res: Response) => {
       data: stamps,
     });
   } catch (error) {
-    console.error(error);
-
-    return res.status(500).json({
-      message: "스탬프 목록 조회 실패",
-    });
+    next(error);
   }
 };
 
-export const getMyStampSummary = async (req: Request, res: Response) => {
+export const getMyStampSummary = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const userId = (req as any).user.userId;
+    const user = (req as AuthRequest).user;
+
+    if (!user) {
+      throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
+    }
+
+    const userId = user.userId;
 
     const summary = await stampService.getMyStampSummary(userId);
 
@@ -31,10 +43,6 @@ export const getMyStampSummary = async (req: Request, res: Response) => {
       data: summary,
     });
   } catch (error) {
-    console.error(error);
-
-    return res.status(500).json({
-      message: "스탬프 요약 조회 실패",
-    });
+    next(error);
   }
 };

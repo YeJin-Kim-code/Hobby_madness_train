@@ -1,5 +1,6 @@
 import {
   Entity,
+  Unique,
   PrimaryGeneratedColumn,
   Column,
   ManyToOne,
@@ -16,6 +17,7 @@ export enum StampType {
 }
 
 @Entity("stamps")
+@Unique("UQ_stamps_record", ["record"])
 export class Stamp {
   @PrimaryGeneratedColumn()
   id!: number;

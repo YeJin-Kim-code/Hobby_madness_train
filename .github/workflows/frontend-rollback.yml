@@ -1,0 +1,3966 @@
+name: Frontend Rollback
+on:
+  workflow_dispatch:
+    inputs:
+      artifact_id:
+        description: Historical artifact ID
+        required: true
+        type: string
+      artifact_sha256:
+        description: Historical archive SHA256
+        required: true
+        type: string
+      target_release_id:
+        description: Target release ID
+        required: true
+        type: string
+      expected_current_release_id:
+        description: Expected current production release
+        required: true
+        type: string
+      confirm_rollback:
+        description: Type ROLLBACK to authorize production change
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  cd:
+    name: Frontend Rollback
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.confirm_rollback == 'ROLLBACK' }}
+    environment: production
+    concurrency:
+      group: hobbystamp-frontend-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    runs-on: ubuntu-latest
+    env:
+      EXPECTED_CURRENT_RELEASE: ${{ inputs.expected_current_release_id }}
+    steps:
+      - name: Verify deployment prerequisites
+        id: deployment-prerequisites
+        shell: bash
+        env:
+          RELEASE_ID: ${{ inputs.target_release_id }}
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ inputs.artifact_sha256 }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$RELEASE_ID" =~ ^[a-f0-9]{12}-[1-9][0-9]*-[1-9][0-9]*$ ]]; then
+            echo "::error::Invalid release identifier."
+            exit 1
+          fi
+
+          if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Invalid artifact identifier."
+            exit 1
+          fi
+
+          if [[ ! "$ARTIFACT_DIGEST" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Invalid artifact digest."
+            exit 1
+          fi
+
+          echo "Release ID: $RELEASE_ID"
+          echo "Artifact ID: $ARTIFACT_ID"
+          echo "Deployment prerequisites verified."
+
+      - name: Download and authenticate historical release
+        id: artifact-download
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
+          DIGEST: ${{ inputs.artifact_sha256 }}
+          RELEASE_ID: ${{ inputs.target_release_id }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re, json, subprocess, hashlib, zipfile, io, stat
+          from pathlib import Path
+          repo = 'YeJin-Kim-code/Hobby_madness_train'
+          def require(ok, msg):
+              if not ok: raise SystemExit(msg)
+          def api(path):
+              return subprocess.check_output(['gh','api','--method','GET',f'repos/{repo}/{path}'], timeout=60)
+          require(os.environ['GITHUB_REPOSITORY']==repo, 'Wrong repository')
+          aid, digest, release = (os.environ[k] for k in ('ARTIFACT_ID','DIGEST','RELEASE_ID'))
+          m = re.fullmatch(r'([a-f0-9]{12})-([1-9][0-9]*)-([1-9][0-9]*)', release)
+          require(m and re.fullmatch(r'[1-9][0-9]*',aid) and re.fullmatch(r'[a-f0-9]{64}',digest),'Invalid inputs')
+          short, run, attempt = m.groups()
+          require(re.fullmatch(r'[a-f0-9]{12}-[1-9][0-9]*-[1-9][0-9]*',os.environ['EXPECTED_CURRENT_RELEASE']) and release != os.environ['EXPECTED_CURRENT_RELEASE'],'Invalid current release')
+          a = json.loads(api(f'actions/artifacts/{aid}'))
+          r = json.loads(api(f'actions/runs/{run}/attempts/{attempt}'))
+          sha = r['head_sha']
+          require(re.fullmatch(r'[a-f0-9]{40}',sha) and sha.startswith(short),'Commit mismatch')
+          require(a['id']==int(aid) and a['name']=='frontend-'+release and a['expired'] is False and a['digest']=='sha256:'+digest and a['workflow_run']['id']==int(run) and a['workflow_run']['head_sha']==sha,'Artifact provenance mismatch')
+          require(r['id']==int(run) and r['run_attempt']==int(attempt) and r['workflow_id']==464814166 and r['head_branch']=='main' and r['event'] in ('push','workflow_dispatch') and r['conclusion']=='success','Historical run not approved')
+          j = json.loads(api(f'actions/runs/{run}/attempts/{attempt}/jobs?per_page=100'))
+          require(j['total_count']==len(j['jobs']) and sum(x['name']=='Frontend CD' and x['conclusion']=='success' for x in j['jobs'])==1,'No successful historical CD')
+          require(0<a['size_in_bytes']<=10*1024*1024,'Archive size limit')
+          raw=api(f'actions/artifacts/{aid}/zip')
+          require(len(raw)==a['size_in_bytes'] and hashlib.sha256(raw).hexdigest()==digest,'Archive digest mismatch')
+          root=Path('frontend-release'); root.mkdir(exist_ok=False)
+          with zipfile.ZipFile(io.BytesIO(raw)) as z:
+              entries=z.infolist()
+              require(len(entries)<=128 and sum(x.file_size for x in entries)<=50*1024*1024,'ZIP limits')
+              seen=set()
+              for x in entries:
+                  n=x.filename
+                  require(n.casefold() not in seen,'Duplicate path'); seen.add(n.casefold())
+                  require(not x.is_dir() and stat.S_IFMT(x.external_attr>>16) in (0,stat.S_IFREG),'Unsupported ZIP entry')
+                  require(n in ('checksums.sha256','release-metadata.json','dist/index.html','dist/version.json','dist/favicon.svg','dist/icons.svg') or re.fullmatch(r'dist/assets/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(js|css|svg|png|jpg|jpeg|webp|avif|gif|ico|woff|woff2|ttf|otf)',n,re.I),'Unsafe ZIP path')
+                  p=root/n; p.parent.mkdir(parents=True,exist_ok=True); p.write_bytes(z.read(x))
+          with open(os.environ['GITHUB_ENV'],'a') as f:
+              f.write(f'TARGET_SHA={sha}\nTARGET_RUN={run}\nTARGET_ATTEMPT={attempt}\n')
+          print('Historical CD provenance and archive digest verified')
+          PY
+
+      - name: Verify downloaded frontend release
+        id: artifact-verification
+        shell: bash
+        working-directory: frontend-release
+        env:
+          RELEASE_ID: ${{ inputs.target_release_id }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          from pathlib import Path
+          from datetime import datetime
+
+          def fail(message):
+              raise SystemExit(f"::error::{message}")
+
+          root = Path.cwd()
+
+          required = {
+              "dist/index.html",
+              "dist/version.json",
+              "release-metadata.json",
+              "checksums.sha256"
+          }
+
+          allowed = required | {
+              "dist/favicon.svg",
+              "dist/icons.svg"
+          }
+
+          asset_pattern = re.compile(
+              r"dist/assets/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}"
+              r"\.(js|css|svg|png|jpg|jpeg|webp|avif|gif|ico|woff|woff2|ttf|otf)",
+              re.IGNORECASE
+          )
+
+          files = set()
+
+          for path in root.rglob("*"):
+              relative = path.relative_to(root).as_posix()
+
+              if path.is_symlink():
+                  fail("Symbolic link detected.")
+
+              if path.is_dir():
+                  if relative not in {"dist", "dist/assets"}:
+                      fail("Unexpected directory detected.")
+                  continue
+
+              if not path.is_file():
+                  fail("Unsupported file type.")
+
+              if relative not in allowed and not asset_pattern.fullmatch(relative):
+                  fail("Unexpected release file detected.")
+
+              if path.stat().st_size == 0:
+                  fail("Empty release file detected.")
+
+              files.add(relative)
+
+          if not required.issubset(files):
+              fail("Required release files are missing.")
+
+          if not any(p.startswith("dist/assets/") and p.endswith(".js") for p in files):
+              fail("JavaScript assets are missing.")
+
+          if not any(p.startswith("dist/assets/") and p.endswith(".css") for p in files):
+              fail("CSS assets are missing.")
+
+          manifest = {}
+
+          for line in Path("checksums.sha256").read_text(encoding="utf-8").splitlines():
+              match = re.fullmatch(r"([a-f0-9]{64})  (.+)", line)
+
+              if not match:
+                  fail("Invalid checksum manifest entry.")
+
+              digest, relative = match.groups()
+
+              if relative in manifest:
+                  fail("Duplicate checksum entry.")
+
+              if relative not in files or relative == "checksums.sha256":
+                  fail("Invalid checksum file path.")
+
+              manifest[relative] = digest
+
+          expected = files - {"checksums.sha256"}
+
+          if set(manifest) != expected:
+              fail("Checksum manifest coverage mismatch.")
+
+          total_bytes = 0
+
+          for relative, expected_digest in sorted(manifest.items()):
+              path = Path(relative)
+              digest = hashlib.sha256()
+
+              with path.open("rb") as stream:
+                  for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                      digest.update(chunk)
+
+              if digest.hexdigest() != expected_digest:
+                  fail("Release file checksum mismatch.")
+
+              total_bytes += path.stat().st_size
+
+          public = json.loads(
+              Path("dist/version.json").read_text(encoding="utf-8")
+          )
+
+          internal = json.loads(
+              Path("release-metadata.json").read_text(encoding="utf-8")
+          )
+
+          if set(public) != {"releaseId", "commit", "builtAt"}:
+              fail("Unexpected public metadata fields.")
+
+          if set(internal) != {
+              "releaseId", "commitSha", "shortSha",
+              "runId", "runAttempt", "ref", "workflow", "builtAt"
+          }:
+              fail("Unexpected internal metadata fields.")
+
+          release_id = os.environ["RELEASE_ID"]
+          commit_sha = os.environ["TARGET_SHA"]
+          run_id = os.environ["TARGET_RUN"]
+
+          if internal["commitSha"] != commit_sha:
+              fail("Release commit mismatch.")
+
+          if internal["runId"] != run_id:
+              fail("Release workflow run mismatch.")
+
+          if internal["ref"] != os.environ["GITHUB_REF"]:
+              fail("Release Git ref mismatch.")
+
+          if internal["workflow"] != "Frontend CI/CD":
+              fail("Release workflow mismatch.")
+
+          if not re.fullmatch(r"[1-9][0-9]*", internal["runAttempt"]):
+              fail("Invalid release run attempt.")
+
+          if int(internal["runAttempt"]) != int(os.environ["TARGET_ATTEMPT"]):
+              fail("Invalid future release run attempt.")
+
+          short_sha = commit_sha[:12]
+          expected_id = f'{short_sha}-{run_id}-{internal["runAttempt"]}'
+
+          if release_id != expected_id:
+              fail("Unexpected release identifier.")
+
+          if internal["releaseId"] != release_id or public["releaseId"] != release_id:
+              fail("Release identifier mismatch.")
+
+          if internal["shortSha"] != short_sha or public["commit"] != short_sha:
+              fail("Release short SHA mismatch.")
+
+          if public["builtAt"] != internal["builtAt"]:
+              fail("Release timestamp mismatch.")
+
+          timestamp = internal["builtAt"]
+
+          if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", timestamp):
+              fail("Invalid UTC build timestamp.")
+
+          datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+
+          print(f"Release ID: {release_id}")
+          print(f"Verified files: {len(manifest)}")
+          print(f"Verified bytes: {total_bytes}")
+          print("Checksum coverage: 100%")
+          print("Release metadata consistency: PASS")
+          print("Downloaded release integrity: PASS")
+          PY
+
+      - name: Verify deployment commit freshness
+        id: deployment-freshness
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+
+          expected_repository = "YeJin-Kim-code/Hobby_madness_train"
+          expected_ref = "refs/heads/main"
+
+          repository = os.environ.get("GITHUB_REPOSITORY", "")
+          ref = os.environ.get("GITHUB_REF", "")
+          event = os.environ.get("GITHUB_EVENT_NAME", "")
+          deployment_sha = os.environ.get("GITHUB_SHA", "")
+
+          if repository != expected_repository:
+              raise SystemExit("Unexpected deployment repository.")
+
+          if ref != expected_ref:
+              raise SystemExit("Deployment branch is not main.")
+
+          if event not in ("push", "workflow_dispatch"):
+              raise SystemExit("Unsupported deployment event.")
+
+          if not re.fullmatch(r"[0-9a-f]{40}", deployment_sha):
+              raise SystemExit("Invalid deployment commit SHA.")
+
+          if not os.environ.get("GH_TOKEN"):
+              raise SystemExit("GitHub API token is missing.")
+
+          endpoint = (
+              f"repos/{expected_repository}/git/ref/heads/main"
+          )
+
+          result = subprocess.run(
+              [
+                  "gh", "api",
+                  "--hostname", "github.com",
+                  "--method", "GET",
+                  endpoint
+              ],
+              capture_output=True,
+              text=True,
+              timeout=30
+          )
+
+          if result.returncode != 0:
+              raise SystemExit(
+                  "Unable to verify current main branch commit."
+              )
+
+          response = json.loads(result.stdout)
+
+          if response.get("ref") != expected_ref:
+              raise SystemExit("Unexpected GitHub API ref.")
+
+          git_object = response.get("object", {})
+
+          if git_object.get("type") != "commit":
+              raise SystemExit("Unexpected Git reference object.")
+
+          latest_sha = git_object.get("sha", "")
+
+          if not re.fullmatch(r"[0-9a-f]{40}", latest_sha):
+              raise SystemExit("Invalid current main commit SHA.")
+
+          print(f"Deployment commit: {deployment_sha}")
+          print(f"Current main commit: {latest_sha}")
+
+          if deployment_sha != latest_sha:
+              print("::error::Stale deployment blocked.")
+              raise SystemExit(
+                  "Deployment commit is no longer current."
+              )
+
+          print("Repository verification: PASS")
+          print("Branch verification: PASS")
+          print("Event verification: PASS")
+          print("Commit SHA verification: PASS")
+          print("Latest main commit verification: PASS")
+          print("Deployment freshness: SUCCESS")
+          PY
+
+      - name: Configure AWS credentials using OIDC
+        id: aws-auth
+        uses: aws-actions/configure-aws-credentials@00943011d9042930efac3dcd3a170e4273319bc8 # v5.1.0
+        with:
+          aws-region: ${{ vars.AWS_REGION }}
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          audience: sts.amazonaws.com
+          role-duration-seconds: 1800
+          role-session-name: hobbystamp-frontend-${{ github.run_id }}-${{ github.run_attempt }}
+          allowed-account-ids: '719535286551'
+          unset-current-credentials: true
+
+      - name: Verify AWS deployment identity
+        id: aws-identity
+        shell: bash
+        env:
+          EXPECTED_AWS_ACCOUNT_ID: '719535286551'
+          EXPECTED_AWS_ROLE_NAME: HobbyStampFrontendDeployRole
+          EXPECTED_AWS_REGION: ap-northeast-2
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          account = os.environ["EXPECTED_AWS_ACCOUNT_ID"]
+          role = os.environ["EXPECTED_AWS_ROLE_NAME"]
+          region = os.environ["EXPECTED_AWS_REGION"]
+
+          session = (
+              "hobbystamp-frontend-"
+              + os.environ["GITHUB_RUN_ID"]
+              + "-"
+              + os.environ["GITHUB_RUN_ATTEMPT"]
+          )
+
+          expected_arn = (
+              f"arn:aws:sts::{account}:"
+              f"assumed-role/{role}/{session}"
+          )
+
+          result = subprocess.run(
+              [
+                  "aws", "sts", "get-caller-identity",
+                  "--region", region,
+                  "--output", "json",
+                  "--no-cli-pager"
+              ],
+              check=True,
+              capture_output=True,
+              text=True,
+              timeout=60
+          )
+
+          identity = json.loads(result.stdout)
+          actual_arn = identity.get("Arn", "")
+          arn_parts = actual_arn.split("/")
+
+          checks = {
+              "AWS account": identity.get("Account") == account,
+              "Assumed role ARN": actual_arn == expected_arn,
+              "IAM role name": (
+                  len(arn_parts) == 3
+                  and arn_parts[1] == role
+              ),
+              "Role session name": (
+                  len(arn_parts) == 3
+                  and arn_parts[2] == session
+              ),
+              "AWS_REGION": os.environ.get("AWS_REGION") == region,
+              "AWS_DEFAULT_REGION": (
+                  os.environ.get("AWS_DEFAULT_REGION") == region
+              )
+          }
+
+          for name, passed in checks.items():
+              print(f"{name}: {'PASS' if passed else 'FAIL'}")
+
+          passed_count = sum(checks.values())
+          print(f"Passed identity checks: {passed_count}/{len(checks)}")
+
+          if not all(checks.values()):
+              raise SystemExit("AWS deployment identity mismatch.")
+
+          print(f"Verified AWS account: {account}")
+          print(f"Verified IAM role: {role}")
+          print(f"Verified AWS region: {region}")
+          print("AWS deployment identity: SUCCESS")
+          PY
+
+      - name: Verify AWS deployment targets
+        id: deployment-targets
+        shell: bash
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          CLOUDFRONT_DISTRIBUTION_ID: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}
+          CONFIGURED_AWS_REGION: ${{ vars.AWS_REGION }}
+          CONFIGURED_AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          account = "719535286551"
+          region = "ap-northeast-2"
+          bucket = "hobbystamp-frontend"
+          distribution_id = "E2N5W57OXUZE7P"
+          domain = "d3l27qr8ennyzt.cloudfront.net"
+
+          role_arn = (
+              f"arn:aws:iam::{account}:"
+              "role/HobbyStampFrontendDeployRole"
+          )
+
+          distribution_arn = (
+              f"arn:aws:cloudfront::{account}:"
+              f"distribution/{distribution_id}"
+          )
+
+          checks = {}
+
+          def verify(name, passed):
+              checks[name] = bool(passed)
+              print(f"{name}: {'PASS' if passed else 'FAIL'}")
+
+          def aws_json(*args):
+              result = subprocess.run(
+                  [
+                      "aws", *args,
+                      "--region", region,
+                      "--output", "json",
+                      "--no-cli-pager"
+                  ],
+                  check=True,
+                  capture_output=True,
+                  text=True,
+                  timeout=60
+              )
+              return json.loads(result.stdout)
+
+          verify(
+              "Configured AWS region",
+              os.environ.get("CONFIGURED_AWS_REGION") == region
+          )
+
+          verify(
+              "Configured IAM role ARN",
+              os.environ.get("CONFIGURED_AWS_ROLE_ARN") == role_arn
+          )
+
+          verify(
+              "Configured S3 bucket",
+              os.environ.get("S3_BUCKET") == bucket
+          )
+
+          verify(
+              "Configured CloudFront distribution",
+              os.environ.get("CLOUDFRONT_DISTRIBUTION_ID")
+              == distribution_id
+          )
+
+          if not all(checks.values()):
+              raise SystemExit(
+                  "Deployment configuration mismatch."
+              )
+
+          location = aws_json(
+              "s3api", "get-bucket-location",
+              "--bucket", bucket,
+              "--expected-bucket-owner", account
+          )
+
+          verify("S3 bucket ownership", True)
+
+          verify(
+              "S3 bucket region",
+              location.get("LocationConstraint") == region
+          )
+
+          distribution = aws_json(
+              "cloudfront", "get-distribution",
+              "--id", distribution_id
+          )["Distribution"]
+
+          verify(
+              "CloudFront distribution ID",
+              distribution.get("Id") == distribution_id
+          )
+
+          verify(
+              "CloudFront distribution ARN",
+              distribution.get("ARN") == distribution_arn
+          )
+
+          verify(
+              "CloudFront domain",
+              distribution.get("DomainName") == domain
+          )
+
+          verify(
+              "CloudFront enabled",
+              distribution.get(
+                  "DistributionConfig", {}
+              ).get("Enabled") is True
+          )
+
+          verify(
+              "CloudFront deployment status",
+              distribution.get("Status") == "Deployed"
+          )
+
+          passed_count = sum(checks.values())
+
+          print(
+              f"Passed deployment target checks: "
+              f"{passed_count}/{len(checks)}"
+          )
+
+          if not all(checks.values()):
+              raise SystemExit(
+                  "AWS deployment target verification failed."
+              )
+
+          print(f"Verified S3 bucket: {bucket}")
+          print(f"Verified CloudFront ID: {distribution_id}")
+          print(f"Verified CloudFront domain: {domain}")
+          print("AWS deployment targets: SUCCESS")
+          PY
+
+      - name: Verify final deployment preflight
+        id: deployment-preflight
+        shell: bash
+        working-directory: frontend-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          CLOUDFRONT_DISTRIBUTION_ID: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}
+          CONFIGURED_AWS_REGION: ${{ vars.AWS_REGION }}
+          CONFIGURED_AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          RELEASE_ID: ${{ inputs.target_release_id }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          ACCOUNT = "719535286551"
+          REGION = "ap-northeast-2"
+          BUCKET = "hobbystamp-frontend"
+          DIST_ID = "E2N5W57OXUZE7P"
+          DOMAIN = "d3l27qr8ennyzt.cloudfront.net"
+          REPOSITORY = "YeJin-Kim-code/Hobby_madness_train"
+          ROLE = "HobbyStampFrontendDeployRole"
+
+          ROLE_ARN = (
+              f"arn:aws:iam::{ACCOUNT}:role/{ROLE}"
+          )
+
+          DEFAULT_POLICY = (
+              "658327ea-f89d-4fab-a63d-7e88639e58f6"
+          )
+
+          ROOT_FILES = {
+              "dist/index.html",
+              "dist/version.json",
+              "dist/favicon.svg",
+              "dist/icons.svg",
+              "release-metadata.json",
+              "checksums.sha256"
+          }
+
+          ASSET_PATTERN = re.compile(
+              r"dist/assets/[A-Za-z0-9_.-]+"
+              r"-[A-Za-z0-9_-]{8,}"
+              r"\.(js|css|svg|png|jpg|jpeg|webp|avif|"
+              r"gif|ico|woff|woff2|ttf|otf)",
+              re.IGNORECASE
+          )
+
+          checks = 0
+          aws_calls = 0
+
+          def verify(name, condition):
+              global checks
+
+              if not condition:
+                  print(f"{name}: FAIL")
+                  raise SystemExit(
+                      "Final deployment preflight failed."
+                  )
+
+              checks += 1
+              print(f"{name}: PASS")
+
+          def command_json(command, timeout=60):
+              result = subprocess.run(
+                  command,
+                  capture_output=True,
+                  text=True,
+                  timeout=timeout
+              )
+
+              if result.returncode != 0:
+                  raise SystemExit(
+                      f"Read-only command failed: "
+                      f"{command[0]}"
+                  )
+
+              return json.loads(result.stdout)
+
+          def aws_json(*args):
+              global aws_calls
+              aws_calls += 1
+
+              return command_json([
+                  "aws", *args,
+                  "--region", REGION,
+                  "--output", "json",
+                  "--no-cli-pager"
+              ])
+
+          def digest(path):
+              hasher = hashlib.sha256()
+
+              with path.open("rb") as stream:
+                  for chunk in iter(
+                      lambda: stream.read(1024 * 1024), b""
+                  ):
+                      hasher.update(chunk)
+
+              return hasher.hexdigest()
+
+          print("===== GitHub Deployment Context =====")
+
+          sha = os.environ.get("GITHUB_SHA", "")
+          run_id = os.environ.get("GITHUB_RUN_ID", "")
+          attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+          release_id = os.environ.get("RELEASE_ID", "")
+
+          verify(
+              "Expected repository",
+              os.environ.get("GITHUB_REPOSITORY")
+              == REPOSITORY
+          )
+
+          verify(
+              "Production branch",
+              os.environ.get("GITHUB_REF")
+              == "refs/heads/main"
+          )
+
+          verify(
+              "Allowed deployment trigger",
+              os.environ.get("GITHUB_EVENT_NAME")
+              in ("push", "workflow_dispatch")
+          )
+
+          verify(
+              "Commit SHA format",
+              re.fullmatch(r"[a-f0-9]{40}", sha)
+              is not None
+          )
+
+          verify(
+              "Run ID format",
+              re.fullmatch(r"[1-9][0-9]*", run_id)
+              is not None
+          )
+
+          verify(
+              "Run attempt format",
+              re.fullmatch(r"[1-9][0-9]*", attempt)
+              is not None
+          )
+
+          verify(
+              "GitHub API token available",
+              bool(os.environ.get("GH_TOKEN"))
+          )
+
+          print("===== Configured Deployment Targets =====")
+
+          verify(
+              "Configured AWS region",
+              os.environ.get("CONFIGURED_AWS_REGION")
+              == REGION
+          )
+
+          verify(
+              "Effective AWS region",
+              os.environ.get("AWS_REGION") == REGION
+              and os.environ.get("AWS_DEFAULT_REGION")
+              == REGION
+          )
+
+          verify(
+              "Configured AWS role",
+              os.environ.get("CONFIGURED_AWS_ROLE_ARN")
+              == ROLE_ARN
+          )
+
+          verify(
+              "Configured S3 bucket",
+              os.environ.get("S3_BUCKET") == BUCKET
+          )
+
+          verify(
+              "Configured CloudFront distribution",
+              os.environ.get("CLOUDFRONT_DISTRIBUTION_ID")
+              == DIST_ID
+          )
+
+          print("===== Complete Artifact File Validation =====")
+
+          files = set()
+
+          for path in sorted(Path(".").rglob("*")):
+              name = path.as_posix()
+
+              verify(
+                  f"No symlink: {name}",
+                  not path.is_symlink()
+              )
+
+              if path.is_dir():
+                  verify(
+                      f"Allowed directory: {name}",
+                      name in ("dist", "dist/assets")
+                  )
+                  continue
+
+              verify(
+                  f"Regular nonempty file: {name}",
+                  path.is_file()
+                  and path.stat().st_size > 0
+              )
+
+              verify(
+                  f"Allowed artifact file: {name}",
+                  name in ROOT_FILES
+                  or ASSET_PATTERN.fullmatch(name)
+                  is not None
+              )
+
+              files.add(name)
+
+          required = {
+              "dist/index.html",
+              "dist/version.json",
+              "release-metadata.json",
+              "checksums.sha256"
+          }
+
+          verify(
+              "Required artifact files",
+              required.issubset(files)
+          )
+
+          assets = sorted(
+              name for name in files
+              if ASSET_PATTERN.fullmatch(name)
+          )
+
+          verify(
+              "JavaScript assets present",
+              any(name.lower().endswith(".js")
+                  for name in assets)
+          )
+
+          verify(
+              "CSS assets present",
+              any(name.lower().endswith(".css")
+                  for name in assets)
+          )
+
+          manifest = {}
+
+          for line in Path(
+              "checksums.sha256"
+          ).read_text(encoding="utf-8").splitlines():
+
+              match = re.fullmatch(
+                  r"([a-f0-9]{64})  (.+)", line
+              )
+
+              verify(
+                  "Valid checksum manifest entry",
+                  match is not None
+              )
+
+              checksum, name = match.groups()
+
+              verify(
+                  f"Unique manifest path: {name}",
+                  name not in manifest
+              )
+
+              manifest[name] = checksum
+
+          verify(
+              "Manifest exactly matches artifact files",
+              set(manifest)
+              == files - {"checksums.sha256"}
+          )
+
+          verified_bytes = 0
+
+          for name, checksum in sorted(manifest.items()):
+              path = Path(name)
+
+              verify(
+                  f"SHA256 integrity: {name}",
+                  digest(path) == checksum
+              )
+
+              verified_bytes += path.stat().st_size
+
+          print("===== Release Metadata Validation =====")
+
+          internal = json.loads(
+              Path("release-metadata.json").read_text(
+                  encoding="utf-8"
+              )
+          )
+
+          public = json.loads(
+              Path("dist/version.json").read_text(
+                  encoding="utf-8"
+              )
+          )
+
+          verify(
+              "Internal metadata fields",
+              isinstance(internal, dict)
+              and set(internal) == {
+                  "releaseId", "commitSha", "shortSha",
+                  "runId", "runAttempt", "ref",
+                  "workflow", "builtAt"
+              }
+          )
+
+          verify(
+              "Public metadata fields",
+              isinstance(public, dict)
+              and set(public) == {
+                  "releaseId", "commit", "builtAt"
+              }
+          )
+
+          verify(
+              "Release commit identity",
+              internal["commitSha"] == os.environ["TARGET_SHA"]
+              and internal["shortSha"] == os.environ["TARGET_SHA"][:12]
+              and public["commit"] == os.environ["TARGET_SHA"][:12]
+          )
+
+          verify(
+              "Release workflow context",
+              internal["ref"] == "refs/heads/main"
+              and internal["workflow"]
+              == "Frontend CI/CD"
+              and str(internal["runId"]) == os.environ["TARGET_RUN"]
+          )
+
+          artifact_attempt = str(internal["runAttempt"])
+
+          verify(
+              "Artifact run attempt",
+              re.fullmatch(
+                  r"[1-9][0-9]*", artifact_attempt
+              ) is not None
+              and artifact_attempt == os.environ["TARGET_ATTEMPT"]
+          )
+
+          expected_release = (
+              f"{os.environ['TARGET_SHA'][:12]}-{os.environ['TARGET_RUN']}-{artifact_attempt}"
+          )
+
+          verify(
+              "Release ID consistency",
+              release_id == expected_release
+              and internal["releaseId"] == release_id
+              and public["releaseId"] == release_id
+          )
+
+          verify(
+              "Build timestamp consistency",
+              isinstance(internal["builtAt"], str)
+              and bool(internal["builtAt"])
+              and public["builtAt"] == internal["builtAt"]
+          )
+
+          print("===== AWS Identity Revalidation =====")
+
+          identity = aws_json(
+              "sts", "get-caller-identity"
+          )
+
+          verify(
+              "Expected AWS account",
+              identity.get("Account") == ACCOUNT
+          )
+
+          expected_session = (
+              f"hobbystamp-frontend-{run_id}-{attempt}"
+          )
+
+          expected_arn = (
+              f"arn:aws:sts::{ACCOUNT}:assumed-role/"
+              f"{ROLE}/{expected_session}"
+          )
+
+          verify(
+              "Expected deployment role session",
+              identity.get("Arn") == expected_arn
+          )
+
+          print("===== AWS Target Revalidation =====")
+
+          location = aws_json(
+              "s3api", "get-bucket-location",
+              "--bucket", BUCKET,
+              "--expected-bucket-owner", ACCOUNT
+          )
+
+          verify(
+              "S3 bucket owner and region",
+              location.get("LocationConstraint") == REGION
+          )
+
+          response = aws_json(
+              "cloudfront", "get-distribution",
+              "--id", DIST_ID
+          )
+
+          distribution = response["Distribution"]
+          config = distribution["DistributionConfig"]
+
+          verify(
+              "CloudFront distribution identity",
+              distribution.get("Id") == DIST_ID
+              and distribution.get("ARN") ==
+              f"arn:aws:cloudfront::{ACCOUNT}:distribution/{DIST_ID}"
+              and distribution.get("DomainName") == DOMAIN
+          )
+
+          verify(
+              "CloudFront deployed and enabled",
+              distribution.get("Status") == "Deployed"
+              and config.get("Enabled") is True
+          )
+
+          verify(
+              "Expected default cache policy",
+              config["DefaultCacheBehavior"]
+              .get("CachePolicyId") == DEFAULT_POLICY
+          )
+
+          origins = config["Origins"]["Items"]
+
+          default_origin_id = config[
+              "DefaultCacheBehavior"
+          ]["TargetOriginId"]
+
+          frontend_origins = [
+              origin for origin in origins
+              if origin["Id"] == default_origin_id
+          ]
+
+          verify(
+              "Expected frontend origin",
+              len(frontend_origins) == 1
+              and frontend_origins[0]["DomainName"] ==
+              f"{BUCKET}.s3.{REGION}.amazonaws.com"
+              and frontend_origins[0].get(
+                  "OriginAccessControlId"
+              ) == "E1XHGC84F2Q62L"
+          )
+
+          verify(
+              "Expected default root object",
+              config.get("DefaultRootObject")
+              == "index.html"
+          )
+
+          print("===== Final Main Commit Freshness =====")
+
+          latest = command_json([
+              "gh", "api",
+              "--hostname", "github.com",
+              "--method", "GET",
+              f"repos/{REPOSITORY}/git/ref/heads/main"
+          ], timeout=30)
+
+          verify(
+              "GitHub main reference",
+              latest.get("ref") == "refs/heads/main"
+              and latest.get("object", {}).get("type")
+              == "commit"
+          )
+
+          latest_sha = latest["object"].get("sha", "")
+
+          verify(
+              "Latest main SHA format",
+              re.fullmatch(
+                  r"[a-f0-9]{40}", latest_sha
+              ) is not None
+          )
+
+          verify(
+              "Deployment commit is still latest main",
+              latest_sha == sha
+          )
+
+          import tempfile
+          import urllib.request
+          with tempfile.TemporaryDirectory() as temp:
+              target = Path(temp) / "version.json"
+              subprocess.run(["aws", "s3api", "get-object", "--bucket", BUCKET,
+                              "--key", "version.json", "--expected-bucket-owner", ACCOUNT,
+                              str(target)], check=True, capture_output=True, timeout=30)
+              current = json.loads(target.read_text(encoding="utf-8"))
+          verify("Expected current S3 release", current["releaseId"] == os.environ["EXPECTED_CURRENT_RELEASE"])
+          with urllib.request.urlopen(f"https://{DOMAIN}/version.json", timeout=20) as response:
+              live = json.load(response)
+          verify("Expected current public release", live == current)
+
+          print("===== Final Deployment Preflight Totals =====")
+          print(f"Passed checks: {checks}/{checks}")
+          print("Failed checks: 0")
+          print(f"Artifact files: {len(files)}")
+          print(f"Verified checksum entries: {len(manifest)}")
+          print(f"Verified bytes: {verified_bytes}")
+          print(f"Hashed assets: {len(assets)}")
+          print(f"AWS read-only API calls: {aws_calls}")
+          print("GitHub freshness API calls: 1")
+          print(f"Release ID: {release_id}")
+          print(f"Deployment commit: {sha}")
+          print("Artifact checksum coverage: 100%")
+          print("AWS target verification: PASS")
+          print("Latest main commit verification: PASS")
+          print("S3 write operations performed: 0")
+          print("AWS resources modified: no")
+          print("Final deployment preflight: SUCCESS")
+          PY
+
+      - name: Upload immutable hashed frontend assets
+        id: upload-hashed-assets
+        shell: bash
+        working-directory: frontend-release
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import base64
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          ACCOUNT = "719535286551"
+          BUCKET = "hobbystamp-frontend"
+          REGION = "ap-northeast-2"
+          CACHE_CONTROL = "public, max-age=31536000, immutable"
+
+          MIME_TYPES = {
+              ".js": "application/javascript",
+              ".css": "text/css",
+              ".svg": "image/svg+xml",
+              ".png": "image/png",
+              ".jpg": "image/jpeg",
+              ".jpeg": "image/jpeg",
+              ".webp": "image/webp",
+              ".avif": "image/avif",
+              ".gif": "image/gif",
+              ".ico": "image/x-icon",
+              ".woff": "font/woff",
+              ".woff2": "font/woff2",
+              ".ttf": "font/ttf",
+              ".otf": "font/otf"
+          }
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+
+          require(
+              os.environ.get("S3_BUCKET") == BUCKET,
+              "Unexpected deployment bucket."
+          )
+
+          require(
+              os.environ.get("AWS_REGION") == REGION,
+              "Unexpected AWS region."
+          )
+
+          require(
+              os.environ.get("GITHUB_REF") == "refs/heads/main",
+              "Deployment is restricted to main."
+          )
+
+          def aws(*args):
+              return subprocess.run(
+                  [
+                      "aws", *args,
+                      "--region", REGION,
+                      "--output", "json",
+                      "--no-cli-pager"
+                  ],
+                  capture_output=True,
+                  text=True,
+                  timeout=120
+              )
+
+          def aws_json(*args):
+              result = aws(*args)
+
+              require(
+                  result.returncode == 0,
+                  f"AWS request failed: {' '.join(args[:2])}\n"
+                  f"{result.stderr}"
+              )
+
+              return json.loads(result.stdout)
+
+          def digest(path):
+              hasher = hashlib.sha256()
+
+              with path.open("rb") as stream:
+                  for chunk in iter(
+                      lambda: stream.read(1024 * 1024), b""
+                  ):
+                      hasher.update(chunk)
+
+              return hasher.digest()
+
+          def head_object(key):
+              result = aws(
+                  "s3api", "head-object",
+                  "--bucket", BUCKET,
+                  "--key", key,
+                  "--expected-bucket-owner", ACCOUNT
+              )
+
+              if result.returncode == 0:
+                  return json.loads(result.stdout)
+
+              if re.search(
+                  r"\((404|NotFound|NoSuchKey)\)",
+                  result.stderr
+              ):
+                  return None
+
+              raise SystemExit(
+                  f"Unable to inspect S3 object: {key}\n"
+                  f"{result.stderr}"
+              )
+
+          def normalized_cache(value):
+              return sorted(
+                  part.strip().lower()
+                  for part in value.split(",")
+              )
+
+          def verify_remote(path, key, expected_hash, mime):
+              metadata = head_object(key)
+
+              require(
+                  metadata is not None,
+                  f"Remote object missing: {key}"
+              )
+
+              require(
+                  metadata.get("ContentLength") ==
+                  path.stat().st_size,
+                  f"Remote size mismatch: {key}"
+              )
+
+              remote_mime = metadata.get(
+                  "ContentType", ""
+              ).split(";", 1)[0].strip().lower()
+
+              require(
+                  remote_mime == mime,
+                  f"Remote Content-Type mismatch: {key}"
+              )
+
+              require(
+                  normalized_cache(
+                      metadata.get("CacheControl", "")
+                  ) == normalized_cache(CACHE_CONTROL),
+                  f"Remote Cache-Control mismatch: {key}"
+              )
+
+              require(
+                  not metadata.get("ContentEncoding"),
+                  f"Unexpected remote Content-Encoding: {key}"
+              )
+
+              with tempfile.TemporaryDirectory() as directory:
+                  downloaded = Path(directory) / "object"
+
+                  aws_json(
+                      "s3api", "get-object",
+                      "--bucket", BUCKET,
+                      "--key", key,
+                      "--expected-bucket-owner", ACCOUNT,
+                      str(downloaded)
+                  )
+
+                  require(
+                      digest(downloaded) == expected_hash,
+                      f"Remote SHA256 mismatch: {key}"
+                  )
+
+          root = Path("dist/assets")
+
+          require(
+              root.is_dir() and not root.is_symlink(),
+              "Invalid assets directory."
+          )
+
+          manifest = {}
+
+          for line in Path(
+              "checksums.sha256"
+          ).read_text(encoding="utf-8").splitlines():
+
+              match = re.fullmatch(
+                  r"([a-f0-9]{64})  (.+)", line
+              )
+
+              require(
+                  match is not None,
+                  "Invalid checksum manifest entry."
+              )
+
+              checksum, name = match.groups()
+
+              require(
+                  name not in manifest,
+                  "Duplicate checksum manifest entry."
+              )
+
+              manifest[name] = checksum
+
+          files = sorted(root.iterdir())
+
+          require(files, "No hashed assets found.")
+
+          prepared = []
+
+          for path in files:
+              require(
+                  path.is_file()
+                  and not path.is_symlink()
+                  and path.stat().st_size > 0,
+                  f"Invalid asset file: {path}"
+              )
+
+              require(
+                  re.fullmatch(
+                      r"[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}"
+                      r"\.[A-Za-z0-9]+",
+                      path.name
+                  ) is not None,
+                  f"Invalid hashed asset name: {path.name}"
+              )
+
+              extension = path.suffix.lower()
+
+              require(
+                  extension in MIME_TYPES,
+                  f"Unsupported asset type: {extension}"
+              )
+
+              local_hash = digest(path)
+
+              require(
+                  manifest.get(path.as_posix()) ==
+                  local_hash.hex(),
+                  f"Local artifact checksum mismatch: {path}"
+              )
+
+              prepared.append((
+                  path,
+                  f"assets/{path.name}",
+                  local_hash,
+                  MIME_TYPES[extension]
+              ))
+
+          require(
+              any(item[0].suffix.lower() == ".js"
+                  for item in prepared),
+              "JavaScript asset missing."
+          )
+
+          require(
+              any(item[0].suffix.lower() == ".css"
+                  for item in prepared),
+              "CSS asset missing."
+          )
+
+          uploaded = 0
+          reused = 0
+          verified = 0
+          uploaded_bytes = 0
+          pending = []
+
+          print("===== Hashed Asset Preflight =====")
+
+          for path, key, local_hash, mime in prepared:
+              existing = head_object(key)
+
+              if existing is not None:
+                  verify_remote(
+                      path, key, local_hash, mime
+                  )
+
+                  reused += 1
+                  verified += 1
+
+                  print(f"Existing asset verified: {key}")
+              else:
+                  pending.append((
+                      path, key, local_hash, mime
+                  ))
+
+          print(f"Prepared assets: {len(prepared)}")
+          print(f"Existing verified assets: {reused}")
+          print(f"New assets to upload: {len(pending)}")
+
+          print("===== Upload New Hashed Assets =====")
+
+          for path, key, local_hash, mime in pending:
+              checksum = base64.b64encode(
+                  local_hash
+              ).decode("ascii")
+
+              response = aws_json(
+                  "s3api", "put-object",
+                  "--bucket", BUCKET,
+                  "--key", key,
+                  "--body", str(path),
+                  "--content-type", mime,
+                  "--cache-control", CACHE_CONTROL,
+                  "--checksum-algorithm", "SHA256",
+                  "--checksum-sha256", checksum,
+                  "--if-none-match", "*",
+                  "--expected-bucket-owner", ACCOUNT
+              )
+
+              uploaded += 1
+              uploaded_bytes += path.stat().st_size
+
+              require(
+                  response.get("ChecksumSHA256") ==
+                  checksum,
+                  f"S3 upload checksum mismatch: {key}"
+              )
+
+              verify_remote(
+                  path, key, local_hash, mime
+              )
+
+              verified += 1
+
+              print(f"Uploaded and verified: {key}")
+
+          require(
+              uploaded + reused == len(prepared),
+              "Asset deployment count mismatch."
+          )
+
+          require(
+              verified == len(prepared),
+              "Asset verification coverage mismatch."
+          )
+
+          print("===== Hashed Asset Deployment Totals =====")
+          print(f"Expected assets: {len(prepared)}")
+          print(f"New assets uploaded: {uploaded}")
+          print(f"Existing assets reused: {reused}")
+          print(f"Verified assets: {verified}")
+          print(f"Uploaded bytes: {uploaded_bytes}")
+          print("Asset SHA256 verification coverage: 100%")
+          print("Conditional object creation: enabled")
+          print("Existing object overwrite: prohibited")
+          print("Existing object deletion: prohibited")
+          print("Index HTML uploaded: no")
+          print("Hashed asset deployment: SUCCESS")
+          PY
+
+      - name: Upload non-hashed frontend static files
+        id: upload-static-files
+        shell: bash
+        working-directory: frontend-release
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          RELEASE_ID: ${{ inputs.target_release_id }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import base64
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          ACCOUNT = "719535286551"
+          BUCKET = "hobbystamp-frontend"
+          REGION = "ap-northeast-2"
+
+          FILE_POLICIES = {
+              "favicon.svg": {
+                  "required": False,
+                  "mime": "image/svg+xml",
+                  "cache": "public, max-age=3600"
+              },
+              "icons.svg": {
+                  "required": False,
+                  "mime": "image/svg+xml",
+                  "cache": "public, max-age=3600"
+              },
+              "version.json": {
+                  "required": True,
+                  "mime": "application/json",
+                  "cache": (
+                      "no-cache, max-age=0, must-revalidate"
+                  )
+              }
+          }
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+
+          require(
+              os.environ.get("S3_BUCKET") == BUCKET,
+              "Unexpected deployment bucket."
+          )
+
+          require(
+              os.environ.get("AWS_REGION") == REGION,
+              "Unexpected deployment region."
+          )
+
+          require(
+              os.environ.get("GITHUB_REF") == "refs/heads/main",
+              "Deployment is restricted to main."
+          )
+
+          def aws(*args):
+              return subprocess.run(
+                  [
+                      "aws", *args,
+                      "--region", REGION,
+                      "--output", "json",
+                      "--no-cli-pager"
+                  ],
+                  capture_output=True,
+                  text=True,
+                  timeout=120
+              )
+
+          def aws_json(*args):
+              result = aws(*args)
+
+              require(
+                  result.returncode == 0,
+                  f"AWS request failed: {' '.join(args[:2])}\n"
+                  f"{result.stderr}"
+              )
+
+              return json.loads(result.stdout)
+
+          def digest(path):
+              hasher = hashlib.sha256()
+
+              with path.open("rb") as stream:
+                  for chunk in iter(
+                      lambda: stream.read(1024 * 1024), b""
+                  ):
+                      hasher.update(chunk)
+
+              return hasher.digest()
+
+          def head_object(key):
+              result = aws(
+                  "s3api", "head-object",
+                  "--bucket", BUCKET,
+                  "--key", key,
+                  "--expected-bucket-owner", ACCOUNT
+              )
+
+              if result.returncode == 0:
+                  return json.loads(result.stdout)
+
+              if re.search(
+                  r"\((404|NotFound|NoSuchKey)\)",
+                  result.stderr
+              ):
+                  return None
+
+              raise SystemExit(
+                  f"Unable to inspect S3 object: {key}\n"
+                  f"{result.stderr}"
+              )
+
+          def normalize_cache(value):
+              return sorted(
+                  part.strip().lower()
+                  for part in value.split(",")
+              )
+
+          def metadata_matches(metadata, path, policy):
+              mime = metadata.get(
+                  "ContentType", ""
+              ).split(";", 1)[0].strip().lower()
+
+              return (
+                  metadata.get("ContentLength")
+                  == path.stat().st_size
+                  and mime == policy["mime"]
+                  and normalize_cache(
+                      metadata.get("CacheControl", "")
+                  ) == normalize_cache(policy["cache"])
+                  and not metadata.get("ContentEncoding")
+              )
+
+          def remote_digest(key, etag):
+              require(
+                  isinstance(etag, str) and bool(etag),
+                  f"Missing remote ETag: {key}"
+              )
+
+              with tempfile.TemporaryDirectory() as directory:
+                  downloaded = Path(directory) / "object"
+
+                  response = aws_json(
+                      "s3api", "get-object",
+                      "--bucket", BUCKET,
+                      "--key", key,
+                      "--if-match", etag,
+                      "--expected-bucket-owner", ACCOUNT,
+                      str(downloaded)
+                  )
+
+                  require(
+                      response.get("ETag") == etag,
+                      f"Remote ETag changed: {key}"
+                  )
+
+                  return digest(downloaded)
+
+          root = Path("dist")
+
+          require(
+              root.is_dir() and not root.is_symlink(),
+              "Invalid dist directory."
+          )
+
+          manifest = {}
+
+          for line in Path(
+              "checksums.sha256"
+          ).read_text(encoding="utf-8").splitlines():
+
+              match = re.fullmatch(
+                  r"([a-f0-9]{64})  (.+)", line
+              )
+
+              require(
+                  match is not None,
+                  "Invalid checksum manifest entry."
+              )
+
+              checksum, name = match.groups()
+
+              require(
+                  name not in manifest,
+                  "Duplicate checksum manifest entry."
+              )
+
+              manifest[name] = checksum
+
+          prepared = []
+          absent_optional = 0
+
+          print("===== Static File Preflight =====")
+
+          for key, policy in FILE_POLICIES.items():
+              path = root / key
+
+              require(
+                  not path.is_symlink(),
+                  f"Symlink is prohibited: {key}"
+              )
+
+              if not path.exists():
+                  require(
+                      not policy["required"],
+                      f"Required static file missing: {key}"
+                  )
+
+                  absent_optional += 1
+                  print(f"Optional file absent: {key}")
+                  continue
+
+              require(
+                  path.is_file()
+                  and path.stat().st_size > 0,
+                  f"Invalid static file: {key}"
+              )
+
+              local_hash = digest(path)
+
+              require(
+                  manifest.get(path.as_posix())
+                  == local_hash.hex(),
+                  f"Local checksum mismatch: {key}"
+              )
+
+              if key == "version.json":
+                  version = json.loads(
+                      path.read_text(encoding="utf-8")
+                  )
+
+                  require(
+                      isinstance(version, dict)
+                      and set(version) == {
+                          "releaseId", "commit", "builtAt"
+                      },
+                      "Invalid public version metadata."
+                  )
+
+                  require(
+                      version["releaseId"]
+                      == os.environ.get("RELEASE_ID"),
+                      "Public release ID mismatch."
+                  )
+
+                  require(
+                      version["commit"]
+                      == os.environ["TARGET_SHA"][:12],
+                      "Public commit identifier mismatch."
+                  )
+
+              prepared.append((
+                  path, key, policy, local_hash
+              ))
+
+              print(f"Local static file verified: {key}")
+
+          require(
+              any(item[1] == "version.json"
+                  for item in prepared),
+              "Public version metadata missing."
+          )
+
+          created = 0
+          updated = 0
+          reused = 0
+          verified = 0
+          uploaded_bytes = 0
+          pending = []
+
+          print("===== Inspect Existing Static Objects =====")
+
+          for path, key, policy, local_hash in prepared:
+              metadata = head_object(key)
+
+              if metadata is None:
+                  pending.append((
+                      path, key, policy, local_hash, None
+                  ))
+
+                  print(f"New static object: {key}")
+                  continue
+
+              etag = metadata.get("ETag")
+              existing_hash = remote_digest(key, etag)
+
+              if (
+                  existing_hash == local_hash
+                  and metadata_matches(metadata, path, policy)
+              ):
+                  reused += 1
+                  verified += 1
+
+                  print(f"Existing object reused: {key}")
+              else:
+                  pending.append((
+                      path, key, policy, local_hash, etag
+                  ))
+
+                  print(f"Static object update required: {key}")
+
+          print("===== Upload Non-Hashed Static Files =====")
+
+          for path, key, policy, local_hash, etag in pending:
+              checksum = base64.b64encode(
+                  local_hash
+              ).decode("ascii")
+
+              condition = (
+                  ["--if-none-match", "*"]
+                  if etag is None
+                  else ["--if-match", etag]
+              )
+
+              response = aws_json(
+                  "s3api", "put-object",
+                  "--bucket", BUCKET,
+                  "--key", key,
+                  "--body", str(path),
+                  "--content-type", policy["mime"],
+                  "--cache-control", policy["cache"],
+                  "--checksum-algorithm", "SHA256",
+                  "--checksum-sha256", checksum,
+                  "--expected-bucket-owner", ACCOUNT,
+                  *condition
+              )
+
+              require(
+                  response.get("ChecksumSHA256")
+                  == checksum,
+                  f"S3 upload checksum mismatch: {key}"
+              )
+
+              metadata = head_object(key)
+
+              require(
+                  metadata is not None,
+                  f"Uploaded static object missing: {key}"
+              )
+
+              require(
+                  metadata.get("ETag")
+                  == response.get("ETag"),
+                  f"Uploaded object ETag mismatch: {key}"
+              )
+
+              require(
+                  metadata_matches(metadata, path, policy),
+                  f"Remote static metadata mismatch: {key}"
+              )
+
+              require(
+                  remote_digest(key, metadata.get("ETag"))
+                  == local_hash,
+                  f"Remote static SHA256 mismatch: {key}"
+              )
+
+              if etag is None:
+                  created += 1
+              else:
+                  updated += 1
+
+              uploaded_bytes += path.stat().st_size
+              verified += 1
+
+              print(f"Static object uploaded and verified: {key}")
+
+          require(
+              created + updated + reused == len(prepared),
+              "Static deployment count mismatch."
+          )
+
+          require(
+              verified == len(prepared),
+              "Static verification coverage mismatch."
+          )
+
+          print("===== Static File Deployment Totals =====")
+          print(f"Allowed static file types: {len(FILE_POLICIES)}")
+          print(f"Expected static files: {len(prepared)}")
+          print(f"Optional files absent: {absent_optional}")
+          print(f"New static objects: {created}")
+          print(f"Updated static objects: {updated}")
+          print(f"Existing static objects reused: {reused}")
+          print(f"Verified static objects: {verified}")
+          print(f"Uploaded bytes: {uploaded_bytes}")
+          print("Static SHA256 verification coverage: 100%")
+          print("Conditional object creation: enabled")
+          print("Conditional object replacement: enabled")
+          print("Object deletion performed: no")
+          print("Index HTML uploaded: no")
+          print("Internal release metadata uploaded: no")
+          print("Non-hashed static deployment: SUCCESS")
+          PY
+
+      - name: Publish frontend index HTML last
+        id: upload-index-html
+        if: >-
+          ${{
+            success() &&
+            steps.upload-hashed-assets.outcome == 'success' &&
+            steps.upload-static-files.outcome == 'success'
+          }}
+        shell: bash
+        working-directory: frontend-release
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import base64
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          import tempfile
+          from html.parser import HTMLParser
+          from pathlib import Path
+          from urllib.parse import urlsplit
+
+          ACCOUNT = "719535286551"
+          BUCKET = "hobbystamp-frontend"
+          REGION = "ap-northeast-2"
+
+          KEY = "index.html"
+          MIME = "text/html; charset=utf-8"
+          CACHE = "no-cache, max-age=0, must-revalidate"
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+
+          require(
+              os.environ.get("S3_BUCKET") == BUCKET,
+              "Unexpected deployment bucket."
+          )
+
+          require(
+              os.environ.get("AWS_REGION") == REGION,
+              "Unexpected deployment region."
+          )
+
+          require(
+              os.environ.get("GITHUB_REF") == "refs/heads/main",
+              "Deployment is restricted to main."
+          )
+
+          def aws(*args):
+              return subprocess.run(
+                  [
+                      "aws", *args,
+                      "--region", REGION,
+                      "--output", "json",
+                      "--no-cli-pager"
+                  ],
+                  capture_output=True,
+                  text=True,
+                  timeout=120
+              )
+
+          def aws_json(*args):
+              result = aws(*args)
+
+              require(
+                  result.returncode == 0,
+                  f"AWS request failed: {' '.join(args[:2])}\n"
+                  f"{result.stderr}"
+              )
+
+              return json.loads(result.stdout)
+
+          def digest(path):
+              hasher = hashlib.sha256()
+
+              with path.open("rb") as stream:
+                  for chunk in iter(
+                      lambda: stream.read(1024 * 1024), b""
+                  ):
+                      hasher.update(chunk)
+
+              return hasher.digest()
+
+          def head_object(key):
+              result = aws(
+                  "s3api", "head-object",
+                  "--bucket", BUCKET,
+                  "--key", key,
+                  "--expected-bucket-owner", ACCOUNT
+              )
+
+              if result.returncode == 0:
+                  return json.loads(result.stdout)
+
+              if re.search(
+                  r"\((404|NotFound|NoSuchKey)\)",
+                  result.stderr
+              ):
+                  return None
+
+              raise SystemExit(
+                  f"Unable to inspect S3 object: {key}\n"
+                  f"{result.stderr}"
+              )
+
+          def remote_digest(key, etag):
+              require(
+                  isinstance(etag, str) and bool(etag),
+                  f"Missing remote ETag: {key}"
+              )
+
+              with tempfile.TemporaryDirectory() as directory:
+                  downloaded = Path(directory) / "object"
+
+                  response = aws_json(
+                      "s3api", "get-object",
+                      "--bucket", BUCKET,
+                      "--key", key,
+                      "--if-match", etag,
+                      "--expected-bucket-owner", ACCOUNT,
+                      str(downloaded)
+                  )
+
+                  require(
+                      response.get("ETag") == etag,
+                      f"Remote ETag mismatch: {key}"
+                  )
+
+                  return digest(downloaded)
+
+          def normalize_cache(value):
+              return sorted(
+                  part.strip().lower()
+                  for part in value.split(",")
+              )
+
+          def metadata_matches(metadata, path):
+              content_type = re.sub(
+                  r"\s+", "",
+                  metadata.get("ContentType", "").lower()
+              )
+
+              return (
+                  metadata.get("ContentLength")
+                  == path.stat().st_size
+                  and content_type == "text/html;charset=utf-8"
+                  and normalize_cache(
+                      metadata.get("CacheControl", "")
+                  ) == normalize_cache(CACHE)
+                  and not metadata.get("ContentEncoding")
+              )
+
+          root = Path("dist")
+          path = root / KEY
+
+          require(
+              root.is_dir() and not root.is_symlink(),
+              "Invalid dist directory."
+          )
+
+          require(
+              path.is_file()
+              and not path.is_symlink()
+              and path.stat().st_size > 0,
+              "Invalid index HTML file."
+          )
+
+          manifest = {}
+
+          for line in Path(
+              "checksums.sha256"
+          ).read_text(encoding="utf-8").splitlines():
+
+              match = re.fullmatch(
+                  r"([a-f0-9]{64})  (.+)", line
+              )
+
+              require(
+                  match is not None,
+                  "Invalid checksum manifest entry."
+              )
+
+              checksum, name = match.groups()
+
+              require(
+                  name not in manifest,
+                  "Duplicate checksum manifest entry."
+              )
+
+              manifest[name] = checksum
+
+          local_hash = digest(path)
+
+          require(
+              manifest.get(path.as_posix())
+              == local_hash.hex(),
+              "Index HTML checksum mismatch."
+          )
+
+          print("===== Index HTML Preflight =====")
+          print(f"Index HTML bytes: {path.stat().st_size}")
+          print(f"Index HTML SHA256: {local_hash.hex()}")
+
+          class AssetParser(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.references = set()
+
+              def handle_starttag(self, tag, attrs):
+                  values = dict(attrs)
+                  candidates = []
+
+                  if tag in ("script", "img", "source"):
+                      candidates.append(values.get("src"))
+
+                  if tag == "link":
+                      rel = values.get("rel", "").lower().split()
+
+                      if any(
+                          item in rel for item in (
+                              "stylesheet", "modulepreload",
+                              "preload", "icon",
+                              "apple-touch-icon", "manifest"
+                          )
+                      ):
+                          candidates.append(values.get("href"))
+
+                  for value in candidates:
+                      if not value:
+                          continue
+
+                      parsed = urlsplit(value)
+
+                      require(
+                          not parsed.scheme and not parsed.netloc,
+                          "Unexpected external resource in HTML."
+                      )
+
+                      key = parsed.path.lstrip("/")
+
+                      require(
+                          key in ("favicon.svg", "icons.svg")
+                          or re.fullmatch(
+                              r"assets/[A-Za-z0-9_.-]+"
+                              r"-[A-Za-z0-9_-]{8,}"
+                              r"\.[A-Za-z0-9]+",
+                              key
+                          ) is not None,
+                          f"Unexpected HTML resource: {key}"
+                      )
+
+                      self.references.add(key)
+
+          parser = AssetParser()
+          parser.feed(path.read_text(encoding="utf-8"))
+          parser.close()
+
+          references = sorted(parser.references)
+
+          require(
+              any(key.endswith(".js") for key in references),
+              "JavaScript reference missing."
+          )
+
+          require(
+              any(key.endswith(".css") for key in references),
+              "CSS reference missing."
+          )
+
+          print("===== Verify Referenced S3 Assets =====")
+
+          verified_references = 0
+
+          for key in references:
+              local_asset = root / key
+
+              require(
+                  local_asset.is_file()
+                  and not local_asset.is_symlink(),
+                  f"Referenced local file missing: {key}"
+              )
+
+              expected_hash = digest(local_asset)
+
+              require(
+                  manifest.get(local_asset.as_posix())
+                  == expected_hash.hex(),
+                  f"Referenced local checksum mismatch: {key}"
+              )
+
+              metadata = head_object(key)
+
+              require(
+                  metadata is not None,
+                  f"Referenced S3 object missing: {key}"
+              )
+
+              require(
+                  metadata.get("ContentLength")
+                  == local_asset.stat().st_size,
+                  f"Referenced S3 object size mismatch: {key}"
+              )
+
+              require(
+                  remote_digest(key, metadata.get("ETag"))
+                  == expected_hash,
+                  f"Referenced S3 object checksum mismatch: {key}"
+              )
+
+              verified_references += 1
+
+              print(f"Referenced asset verified: {key}")
+
+          require(
+              verified_references == len(references),
+              "Referenced asset verification incomplete."
+          )
+
+          print("===== Inspect Existing Index HTML =====")
+
+          existing = head_object(KEY)
+          existing_etag = None
+          reused = False
+
+          if existing is not None:
+              existing_etag = existing.get("ETag")
+
+              existing_hash = remote_digest(
+                  KEY, existing_etag
+              )
+
+              reused = (
+                  existing_hash == local_hash
+                  and metadata_matches(existing, path)
+              )
+
+          uploaded = False
+
+          if reused:
+              print("Existing index HTML is identical.")
+              print("Index HTML upload skipped.")
+          else:
+              checksum = base64.b64encode(
+                  local_hash
+              ).decode("ascii")
+
+              condition = (
+                  ["--if-none-match", "*"]
+                  if existing_etag is None
+                  else ["--if-match", existing_etag]
+              )
+
+              print("===== Publish Index HTML =====")
+
+              response = aws_json(
+                  "s3api", "put-object",
+                  "--bucket", BUCKET,
+                  "--key", KEY,
+                  "--body", str(path),
+                  "--content-type", MIME,
+                  "--cache-control", CACHE,
+                  "--checksum-algorithm", "SHA256",
+                  "--checksum-sha256", checksum,
+                  "--expected-bucket-owner", ACCOUNT,
+                  *condition
+              )
+
+              require(
+                  response.get("ChecksumSHA256") == checksum,
+                  "S3 index HTML upload checksum mismatch."
+              )
+
+              require(
+                  bool(response.get("ETag")),
+                  "S3 upload response ETag missing."
+              )
+
+              uploaded = True
+
+          print("===== Final Index HTML Verification =====")
+
+          final = head_object(KEY)
+
+          require(
+              final is not None,
+              "Final index HTML missing."
+          )
+
+          if uploaded:
+              require(
+                  final.get("ETag") == response.get("ETag"),
+                  "Final index HTML ETag mismatch."
+              )
+
+          require(
+              metadata_matches(final, path),
+              "Final index HTML metadata mismatch."
+          )
+
+          require(
+              remote_digest(KEY, final.get("ETag"))
+              == local_hash,
+              "Final index HTML SHA256 mismatch."
+          )
+
+          print("===== Index HTML Deployment Totals =====")
+          print(f"Referenced assets: {len(references)}")
+          print(f"Verified referenced assets: {verified_references}")
+          print("Referenced asset verification coverage: 100%")
+          print(f"Index HTML uploaded: {'yes' if uploaded else 'no'}")
+          print(f"Index HTML reused: {'yes' if reused else 'no'}")
+          print(f"Index HTML ETag: {final['ETag']}")
+          print(f"Index HTML SHA256: {local_hash.hex()}")
+          print("Index HTML checksum verification: PASS")
+          print("Index HTML metadata verification: PASS")
+          print("Conditional object write: enabled")
+          print("Existing asset deletion performed: no")
+          print("Index HTML publication: SUCCESS")
+          PY
+
+      - name: Create frontend CloudFront invalidation
+        id: create-invalidation
+        if: >-
+          ${{
+            success() &&
+            steps.deployment-preflight.outcome == 'success' &&
+            steps.upload-hashed-assets.outcome == 'success' &&
+            steps.upload-static-files.outcome == 'success' &&
+            steps.upload-index-html.outcome == 'success'
+          }}
+        shell: bash
+        env:
+          CLOUDFRONT_DISTRIBUTION_ID: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}
+          CONFIGURED_AWS_REGION: ${{ vars.AWS_REGION }}
+          RELEASE_ID: ${{ inputs.target_release_id }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+
+          DIST_ID = "E2N5W57OXUZE7P"
+          REGION = "ap-northeast-2"
+
+          PATHS = [
+              "/",
+              "/index.html",
+              "/mypage",
+              "/favicon.svg",
+              "/icons.svg",
+              "/version.json"
+          ]
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+
+          print("===== Invalidation Preflight =====")
+
+          require(
+              os.environ.get("CLOUDFRONT_DISTRIBUTION_ID")
+              == DIST_ID,
+              "Unexpected CloudFront distribution."
+          )
+
+          require(
+              os.environ.get("CONFIGURED_AWS_REGION")
+              == REGION
+              and os.environ.get("AWS_REGION") == REGION
+              and os.environ.get("AWS_DEFAULT_REGION") == REGION,
+              "Unexpected AWS region."
+          )
+
+          require(
+              os.environ.get("GITHUB_REPOSITORY")
+              == "YeJin-Kim-code/Hobby_madness_train",
+              "Unexpected GitHub repository."
+          )
+
+          require(
+              os.environ.get("GITHUB_REF")
+              == "refs/heads/main",
+              "Invalidation is restricted to main."
+          )
+
+          require(
+              os.environ.get("GITHUB_EVENT_NAME")
+              in ("push", "workflow_dispatch"),
+              "Unexpected deployment trigger."
+          )
+
+          release_id = os.environ.get("RELEASE_ID", "")
+          run_id = os.environ["TARGET_RUN"]
+          attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+          sha = os.environ["TARGET_SHA"]
+          output_file = os.environ.get("GITHUB_OUTPUT", "")
+
+          release_match = re.fullmatch(
+              r"([a-f0-9]{12})-([1-9][0-9]*)-([1-9][0-9]*)",
+              release_id
+          )
+
+          require(
+              release_match is not None,
+              "Invalid release ID."
+          )
+
+          require(
+              re.fullmatch(r"[a-f0-9]{40}", sha)
+              is not None,
+              "Invalid commit SHA."
+          )
+
+          require(
+              re.fullmatch(r"[1-9][0-9]*", run_id)
+              is not None
+              and re.fullmatch(r"[1-9][0-9]*", attempt)
+              is not None,
+              "Invalid workflow execution identity."
+          )
+
+          require(
+              release_match.group(1) == sha[:12]
+              and release_match.group(2) == run_id
+              and int(release_match.group(3)) == int(os.environ["TARGET_ATTEMPT"]),
+              "Release execution identity mismatch."
+          )
+
+          require(
+              bool(output_file),
+              "GitHub output file unavailable."
+          )
+
+          require(
+              len(PATHS) == 6
+              and len(set(PATHS)) == 6,
+              "Invalid invalidation path count."
+          )
+
+          require(
+              all(
+                  path.startswith("/")
+                  and "*" not in path
+                  and "?" not in path
+                  and not path.startswith("/assets/")
+                  and not path.startswith("/api/")
+                  and path != "/api"
+                  for path in PATHS
+              ),
+              "Prohibited invalidation path."
+          )
+
+          caller_reference = (
+              f"hobbystamp-frontend-{release_id}"
+              f"-rollback-{os.environ['GITHUB_RUN_ID']}-{attempt}"
+          )
+
+          batch = {
+              "Paths": {
+                  "Quantity": len(PATHS),
+                  "Items": PATHS
+              },
+              "CallerReference": caller_reference
+          }
+
+          print("Distribution validation: PASS")
+          print("Release identity validation: PASS")
+          print("Invalidation path validation: PASS")
+          print(f"Distribution ID: {DIST_ID}")
+          print(f"Release ID: {release_id}")
+          print(f"Caller reference: {caller_reference}")
+
+          print("===== Invalidation Paths =====")
+
+          for path in PATHS:
+              print(path)
+
+          print("===== Create CloudFront Invalidation =====")
+
+          try:
+              result = subprocess.run(
+                  [
+                      "aws", "cloudfront",
+                      "create-invalidation",
+                      "--distribution-id", DIST_ID,
+                      "--invalidation-batch",
+                      json.dumps(batch, separators=(",", ":")),
+                      "--region", REGION,
+                      "--output", "json",
+                      "--no-cli-pager"
+                  ],
+                  capture_output=True,
+                  text=True,
+                  timeout=60
+              )
+          except subprocess.TimeoutExpired:
+              raise SystemExit(
+                  "Invalidation request timed out. "
+                  "Request acceptance is unknown. "
+                  "Inspect AWS state before recovery."
+              )
+
+          require(
+              result.returncode == 0,
+              "CloudFront invalidation request failed.\n"
+              f"{result.stderr}"
+          )
+
+          response = json.loads(result.stdout)
+          invalidation = response.get("Invalidation", {})
+
+          invalidation_id = invalidation.get("Id", "")
+          status = invalidation.get("Status", "")
+
+          require(
+              re.fullmatch(r"[A-Z0-9]+", invalidation_id)
+              is not None,
+              "Invalid CloudFront invalidation ID."
+          )
+
+          print(f"Invalidation ID: {invalidation_id}")
+
+          require(
+              status in ("InProgress", "Completed"),
+              "Unexpected invalidation status."
+          )
+
+          returned_batch = invalidation.get(
+              "InvalidationBatch", {}
+          )
+
+          returned_paths = returned_batch.get(
+              "Paths", {}
+          )
+
+          require(
+              returned_batch.get("CallerReference")
+              == caller_reference,
+              "Invalidation caller reference mismatch."
+          )
+
+          require(
+              returned_paths.get("Quantity") == len(PATHS),
+              "Invalidation path quantity mismatch."
+          )
+
+          require(
+              sorted(returned_paths.get("Items", []))
+              == sorted(PATHS),
+              "Invalidation path list mismatch."
+          )
+
+          with open(
+              output_file, "a", encoding="utf-8"
+          ) as stream:
+              stream.write(
+                  f"invalidation_id={invalidation_id}\n"
+              )
+              stream.write(
+                  f"invalidation_status={status}\n"
+              )
+              stream.write(
+                  f"invalidation_path_count={len(PATHS)}\n"
+              )
+              stream.write(
+                  f"caller_reference={caller_reference}\n"
+              )
+
+          print("===== Invalidation Request Totals =====")
+          print(f"Distribution ID: {DIST_ID}")
+          print(f"Invalidation ID: {invalidation_id}")
+          print(f"Invalidation status: {status}")
+          print(f"Invalidation paths: {len(PATHS)}")
+          print("Returned path verification: PASS")
+          print("Caller reference verification: PASS")
+          print("Hashed asset wildcard invalidation: no")
+          print("API wildcard invalidation: no")
+          print("Full distribution wildcard invalidation: no")
+          print("GitHub step outputs written: 4")
+          print("Invalidation completion wait performed: no")
+          print("Invalidation request: SUCCESS")
+          PY
+
+      - name: Wait for CloudFront invalidation completion
+        id: wait-invalidation
+        if: >-
+          ${{
+            success() &&
+            steps.create-invalidation.outcome == 'success'
+          }}
+        shell: bash
+        env:
+          CLOUDFRONT_DISTRIBUTION_ID: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}
+          CONFIGURED_AWS_REGION: ${{ vars.AWS_REGION }}
+          RELEASE_ID: ${{ inputs.target_release_id }}
+          INVALIDATION_ID: ${{ steps.create-invalidation.outputs.invalidation_id }}
+          INITIAL_STATUS: ${{ steps.create-invalidation.outputs.invalidation_status }}
+          PATH_COUNT: ${{ steps.create-invalidation.outputs.invalidation_path_count }}
+          CALLER_REFERENCE: ${{ steps.create-invalidation.outputs.caller_reference }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import time
+
+          DIST_ID = "E2N5W57OXUZE7P"
+          REGION = "ap-northeast-2"
+          MAX_WAIT = 600
+          POLL_INTERVAL = 15
+          REQUEST_TIMEOUT = 30
+
+          EXPECTED_PATHS = [
+              "/",
+              "/index.html",
+              "/mypage",
+              "/favicon.svg",
+              "/icons.svg",
+              "/version.json"
+          ]
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+
+          print("===== Invalidation Wait Preflight =====")
+
+          require(
+              os.environ.get("CLOUDFRONT_DISTRIBUTION_ID")
+              == DIST_ID,
+              "Unexpected CloudFront distribution."
+          )
+
+          require(
+              os.environ.get("CONFIGURED_AWS_REGION")
+              == REGION
+              and os.environ.get("AWS_REGION") == REGION
+              and os.environ.get("AWS_DEFAULT_REGION") == REGION,
+              "Unexpected AWS region."
+          )
+
+          require(
+              os.environ.get("GITHUB_REPOSITORY")
+              == "YeJin-Kim-code/Hobby_madness_train",
+              "Unexpected repository."
+          )
+
+          require(
+              os.environ.get("GITHUB_REF")
+              == "refs/heads/main",
+              "Invalidation wait is restricted to main."
+          )
+
+          require(
+              os.environ.get("GITHUB_EVENT_NAME")
+              in ("push", "workflow_dispatch"),
+              "Unexpected deployment trigger."
+          )
+
+          invalidation_id = os.environ.get(
+              "INVALIDATION_ID", ""
+          )
+
+          initial_status = os.environ.get(
+              "INITIAL_STATUS", ""
+          )
+
+          caller_reference = os.environ.get(
+              "CALLER_REFERENCE", ""
+          )
+
+          release_id = os.environ.get("RELEASE_ID", "")
+          attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+          output_file = os.environ.get("GITHUB_OUTPUT", "")
+
+          require(
+              re.fullmatch(r"[A-Z0-9]+", invalidation_id)
+              is not None,
+              "Invalid invalidation ID."
+          )
+
+          require(
+              initial_status in ("InProgress", "Completed"),
+              "Invalid initial invalidation status."
+          )
+
+          require(
+              re.fullmatch(
+                  r"[a-f0-9]{12}-[1-9][0-9]*-[1-9][0-9]*",
+                  release_id
+              ) is not None,
+              "Invalid release ID."
+          )
+
+          require(
+              re.fullmatch(r"[1-9][0-9]*", attempt)
+              is not None,
+              "Invalid workflow attempt."
+          )
+
+          require(
+              caller_reference ==
+              f"hobbystamp-frontend-{release_id}-rollback-{os.environ['GITHUB_RUN_ID']}-{attempt}",
+              "Caller reference mismatch."
+          )
+
+          require(
+              os.environ.get("PATH_COUNT")
+              == str(len(EXPECTED_PATHS)),
+              "Unexpected invalidation path count."
+          )
+
+          require(
+              bool(output_file),
+              "GitHub output file unavailable."
+          )
+
+          print("Distribution validation: PASS")
+          print("Invalidation ID validation: PASS")
+          print("Caller reference validation: PASS")
+          print("Expected path count validation: PASS")
+          print(f"Invalidation ID: {invalidation_id}")
+          print(f"Initial status: {initial_status}")
+          print(f"Maximum wait: {MAX_WAIT} seconds")
+          print(f"Polling interval: {POLL_INTERVAL} seconds")
+
+          started = time.monotonic()
+          deadline = started + MAX_WAIT
+          polls = 0
+
+          print("===== Poll CloudFront Invalidation =====")
+
+          while True:
+              remaining = deadline - time.monotonic()
+
+              require(
+                  remaining > 0,
+                  "Invalidation completion timeout. "
+                  "Inspect the existing invalidation before recovery."
+              )
+
+              polls += 1
+
+              try:
+                  result = subprocess.run(
+                      [
+                          "aws", "cloudfront",
+                          "get-invalidation",
+                          "--distribution-id", DIST_ID,
+                          "--id", invalidation_id,
+                          "--region", REGION,
+                          "--output", "json",
+                          "--no-cli-pager"
+                      ],
+                      capture_output=True,
+                      text=True,
+                      timeout=min(
+                          REQUEST_TIMEOUT, remaining
+                      )
+                  )
+              except subprocess.TimeoutExpired:
+                  raise SystemExit(
+                      "GetInvalidation request timed out. "
+                      "Existing invalidation may still be processing."
+                  )
+
+              require(
+                  result.returncode == 0,
+                  "GetInvalidation request failed.\n"
+                  f"{result.stderr}"
+              )
+
+              response = json.loads(result.stdout)
+              invalidation = response.get("Invalidation", {})
+
+              require(
+                  invalidation.get("Id") == invalidation_id,
+                  "Returned invalidation ID mismatch."
+              )
+
+              batch = invalidation.get(
+                  "InvalidationBatch", {}
+              )
+
+              paths = batch.get("Paths", {})
+
+              require(
+                  batch.get("CallerReference")
+                  == caller_reference,
+                  "Returned caller reference mismatch."
+              )
+
+              require(
+                  paths.get("Quantity")
+                  == len(EXPECTED_PATHS),
+                  "Returned path count mismatch."
+              )
+
+              require(
+                  sorted(paths.get("Items", []))
+                  == sorted(EXPECTED_PATHS),
+                  "Returned invalidation paths mismatch."
+              )
+
+              status = invalidation.get("Status", "")
+
+              require(
+                  status in ("InProgress", "Completed"),
+                  "Unexpected invalidation status."
+              )
+
+              elapsed = time.monotonic() - started
+
+              print(
+                  f"Poll {polls}: {status} "
+                  f"(elapsed={elapsed:.2f}s)",
+                  flush=True
+              )
+
+              require(
+                  time.monotonic() <= deadline,
+                  "Invalidation completion deadline exceeded."
+              )
+
+              if status == "Completed":
+                  break
+
+              remaining = deadline - time.monotonic()
+
+              if remaining > 0:
+                  time.sleep(
+                      min(POLL_INTERVAL, remaining)
+                  )
+
+          elapsed = time.monotonic() - started
+
+          with open(
+              output_file, "a", encoding="utf-8"
+          ) as stream:
+              stream.write(
+                  f"invalidation_id={invalidation_id}\n"
+              )
+              stream.write(
+                  "invalidation_status=Completed\n"
+              )
+              stream.write(
+                  f"wait_seconds={elapsed:.2f}\n"
+              )
+              stream.write(
+                  f"poll_count={polls}\n"
+              )
+
+          print("===== Invalidation Completion Totals =====")
+          print(f"Distribution ID: {DIST_ID}")
+          print(f"Invalidation ID: {invalidation_id}")
+          print("Final invalidation status: Completed")
+          print(f"Verified paths: {len(EXPECTED_PATHS)}")
+          print(f"Polling API commands: {polls}")
+          print(f"Wait duration seconds: {elapsed:.2f}")
+          print("Invalidation ID verification: PASS")
+          print("Caller reference verification: PASS")
+          print("Invalidation path verification: PASS")
+          print("GitHub step outputs written: 4")
+          print("New invalidations created: 0")
+          print("AWS configuration modified: no")
+          print("Invalidation completion: SUCCESS")
+          PY
+
+      - name: Verify deployed frontend HTTP responses
+        id: deployment-smoke-test
+        if: >-
+          ${{
+            success() &&
+            steps.wait-invalidation.outcome == 'success' &&
+            steps.wait-invalidation.outputs.invalidation_status == 'Completed'
+          }}
+        shell: bash
+        working-directory: frontend-release
+        env:
+          RELEASE_ID: ${{ inputs.target_release_id }}
+          INVALIDATION_ID: ${{ steps.wait-invalidation.outputs.invalidation_id }}
+          INVALIDATION_STATUS: ${{ steps.wait-invalidation.outputs.invalidation_status }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import hashlib
+          import http.client
+          import json
+          import os
+          import re
+          import socket
+          import ssl
+          import subprocess
+          import sys
+          import time
+          from pathlib import Path
+          from urllib.error import HTTPError, URLError
+          from urllib.request import (
+              Request, build_opener,
+              HTTPSHandler, HTTPRedirectHandler
+          )
+
+          BASE_URL = "https://d3l27qr8ennyzt.cloudfront.net"
+          TIMEOUT = 30
+          MAX_ATTEMPTS = 3
+          RETRY_DELAY = 5
+
+          ASSET_PATTERN = re.compile(
+              r"assets/[A-Za-z0-9_.-]+"
+              r"-[A-Za-z0-9_-]{8,}"
+              r"\.(js|css|svg|png|jpg|jpeg|webp|avif|"
+              r"gif|ico|woff|woff2|ttf|otf)",
+              re.IGNORECASE
+          )
+
+          MIME_TYPES = {
+              ".js": {
+                  "application/javascript",
+                  "text/javascript"
+              },
+              ".css": {"text/css"},
+              ".svg": {"image/svg+xml"},
+              ".png": {"image/png"},
+              ".jpg": {"image/jpeg"},
+              ".jpeg": {"image/jpeg"},
+              ".webp": {"image/webp"},
+              ".avif": {"image/avif"},
+              ".gif": {"image/gif"},
+              ".ico": {
+                  "image/x-icon",
+                  "image/vnd.microsoft.icon"
+              },
+              ".woff": {
+                  "font/woff",
+                  "application/font-woff"
+              },
+              ".woff2": {"font/woff2"},
+              ".ttf": {
+                  "font/ttf",
+                  "application/x-font-ttf"
+              },
+              ".otf": {
+                  "font/otf",
+                  "application/x-font-opentype"
+              }
+          }
+
+          checks = 0
+          requests = 0
+          retries = 0
+          verified_responses = 0
+          verified_bytes = 0
+
+          def verify(name, condition):
+              global checks
+
+              if not condition:
+                  print(f"{name}: FAIL", flush=True)
+                  raise SystemExit(
+                      "Post-deployment smoke test failed."
+                  )
+
+              checks += 1
+              print(f"{name}: PASS", flush=True)
+
+          def sha256(data):
+              return hashlib.sha256(data).hexdigest()
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(
+                  self, req, fp, code, msg, headers, newurl
+              ):
+                  return None
+
+          opener = build_opener(
+              HTTPSHandler(
+                  context=ssl.create_default_context()
+              ),
+              NoRedirect()
+          )
+
+          print("===== Smoke Test Preflight =====")
+
+          verify(
+              "Expected repository",
+              os.environ.get("GITHUB_REPOSITORY")
+              == "YeJin-Kim-code/Hobby_madness_train"
+          )
+
+          verify(
+              "Production branch",
+              os.environ.get("GITHUB_REF")
+              == "refs/heads/main"
+          )
+
+          verify(
+              "Allowed deployment trigger",
+              os.environ.get("GITHUB_EVENT_NAME")
+              in ("push", "workflow_dispatch")
+          )
+
+          verify(
+              "Invalidation completed",
+              os.environ.get("INVALIDATION_STATUS")
+              == "Completed"
+          )
+
+          invalidation_id = os.environ.get(
+              "INVALIDATION_ID", ""
+          )
+
+          verify(
+              "Invalidation ID",
+              re.fullmatch(
+                  r"[A-Z0-9]+", invalidation_id
+              ) is not None
+          )
+
+          release_id = os.environ.get("RELEASE_ID", "")
+          commit = os.environ["TARGET_SHA"]
+          output_file = os.environ.get("GITHUB_OUTPUT", "")
+
+          verify(
+              "Commit SHA format",
+              re.fullmatch(
+                  r"[a-f0-9]{40}", commit
+              ) is not None
+          )
+
+          verify(
+              "Release ID format",
+              re.fullmatch(
+                  r"[a-f0-9]{12}-[1-9][0-9]*-[1-9][0-9]*",
+                  release_id
+              ) is not None
+          )
+
+          verify(
+              "GitHub output available",
+              bool(output_file)
+          )
+
+          root = Path("dist")
+
+          verify(
+              "Valid artifact directory",
+              root.is_dir() and not root.is_symlink()
+          )
+
+          manifest = {}
+
+          for line in Path(
+              "checksums.sha256"
+          ).read_text(encoding="utf-8").splitlines():
+
+              match = re.fullmatch(
+                  r"([a-f0-9]{64})  (.+)", line
+              )
+
+              verify(
+                  "Valid checksum manifest entry",
+                  match is not None
+              )
+
+              checksum, name = match.groups()
+
+              verify(
+                  f"Unique manifest entry: {name}",
+                  name not in manifest
+              )
+
+              manifest[name] = checksum
+
+          def expected_bytes(key):
+              path = root / key
+
+              verify(
+                  f"Local artifact available: {key}",
+                  path.is_file()
+                  and not path.is_symlink()
+              )
+
+              data = path.read_bytes()
+
+              verify(
+                  f"Local artifact checksum: {key}",
+                  manifest.get(path.as_posix())
+                  == sha256(data)
+              )
+
+              return data
+
+          expected_html = expected_bytes("index.html")
+          expected_version = expected_bytes("version.json")
+
+          public_version = json.loads(
+              expected_version.decode("utf-8")
+          )
+
+          verify(
+              "Expected public release identity",
+              public_version.get("releaseId") == release_id
+              and public_version.get("commit") == commit[:12]
+          )
+
+          def fetch(route, expected_size):
+              global requests, retries
+
+              url = BASE_URL + route
+
+              for attempt in range(1, MAX_ATTEMPTS + 1):
+                  requests += 1
+
+                  print(
+                      f"GET {url} "
+                      f"(attempt {attempt}/{MAX_ATTEMPTS})",
+                      flush=True
+                  )
+
+                  # Execute each request in a child process
+                  # to bound the entire request duration.
+                  worker = """
+          import ssl
+          import sys
+          import json
+          import base64
+          from urllib.request import (
+              Request, build_opener,
+              HTTPSHandler, HTTPRedirectHandler
+          )
+          from urllib.error import HTTPError, URLError
+          import socket
+          import http.client
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(
+                  self, req, fp, code, msg, headers, newurl
+              ):
+                  return None
+
+          url = sys.argv[1]
+          limit = int(sys.argv[2])
+          timeout = float(sys.argv[3])
+
+          opener = build_opener(
+              HTTPSHandler(
+                  context=ssl.create_default_context()
+              ),
+              NoRedirect()
+          )
+
+          try:
+              request = Request(
+                  url,
+                  headers={
+                      "User-Agent": "HobbyStamp-Deployment-Smoke-Test",
+                      "Accept-Encoding": "identity"
+                  },
+                  method="GET"
+              )
+
+              with opener.open(
+                  request, timeout=timeout
+              ) as response:
+                  body = response.read(limit + 1)
+
+                  print(json.dumps({
+                      "status": response.status,
+                      "url": response.geturl(),
+                      "headers": {
+                          key.lower(): value
+                          for key, value
+                          in response.headers.items()
+                      },
+                      "body": base64.b64encode(
+                          body
+                      ).decode("ascii")
+                  }))
+
+          except HTTPError as error:
+              print(json.dumps({
+                  "error": "http",
+                  "status": error.code
+              }))
+
+          except ssl.SSLCertVerificationError:
+              print(json.dumps({
+                  "error": "certificate"
+              }))
+
+          except URLError as error:
+              if isinstance(error.reason, ssl.SSLError):
+                  kind = "certificate"
+              elif isinstance(error.reason, socket.gaierror):
+                  kind = (
+                      "transient"
+                      if error.reason.errno == socket.EAI_AGAIN
+                      else "network"
+                  )
+              elif isinstance(
+                  error.reason,
+                  (TimeoutError, ConnectionError)
+              ):
+                  kind = "transient"
+              else:
+                  kind = "network"
+
+              print(json.dumps({"error": kind}))
+
+          except (
+              TimeoutError,
+              ConnectionError,
+              http.client.IncompleteRead
+          ):
+              print(json.dumps({
+                  "error": "transient"
+              }))
+          """
+
+                  import base64
+
+                  try:
+                      result = subprocess.run(
+                          [
+                              sys.executable,
+                              "-c", worker,
+                              url,
+                              str(expected_size),
+                              str(TIMEOUT)
+                          ],
+                          capture_output=True,
+                          text=True,
+                          timeout=TIMEOUT
+                      )
+
+                      verify(
+                          "HTTP worker execution",
+                          result.returncode == 0
+                      )
+
+                      response = json.loads(result.stdout)
+
+                  except subprocess.TimeoutExpired:
+                      response = {"error": "transient"}
+
+                  error = response.get("error")
+
+                  if error is None:
+                      response["body"] = base64.b64decode(
+                          response["body"],
+                          validate=True
+                      )
+                      return response
+
+                  transient = (
+                      error == "transient"
+                      or (
+                          error == "http"
+                          and response.get("status") in (
+                              408, 429, 500, 502, 503, 504
+                          )
+                      )
+                  )
+
+                  if transient and attempt < MAX_ATTEMPTS:
+                      retries += 1
+
+                      print(
+                          f"Transient HTTP failure. "
+                          f"Retrying in {RETRY_DELAY}s.",
+                          flush=True
+                      )
+
+                      time.sleep(RETRY_DELAY)
+                      continue
+
+                  raise SystemExit(
+                      f"HTTP request failed: {route}; "
+                      f"error={error}; "
+                      f"status={response.get('status', 'N/A')}"
+                  )
+
+              raise SystemExit("HTTP attempts exhausted.")
+
+          def verify_response(
+              route, expected, allowed_mime, cache_mode
+          ):
+              global verified_responses, verified_bytes
+
+              response = fetch(route, len(expected))
+              headers = response["headers"]
+              body = response["body"]
+
+              verify(
+                  f"{route} HTTP 200",
+                  response["status"] == 200
+              )
+
+              verify(
+                  f"{route} exact HTTPS URL",
+                  response["url"] == BASE_URL + route
+              )
+
+              content_type = headers.get(
+                  "content-type", ""
+              ).split(";")[0].strip().lower()
+
+              verify(
+                  f"{route} content type",
+                  content_type in allowed_mime
+              )
+
+              verify(
+                  f"{route} identity encoding",
+                  headers.get(
+                      "content-encoding", "identity"
+                  ).lower() in ("", "identity")
+              )
+
+              verify(
+                  f"{route} response length",
+                  len(body) == len(expected)
+              )
+
+              verify(
+                  f"{route} SHA256 integrity",
+                  sha256(body) == sha256(expected)
+              )
+
+              directives = [
+                  item.strip().lower()
+                  for item in headers.get(
+                      "cache-control", ""
+                  ).split(",")
+              ]
+
+              if cache_mode == "html":
+                  verify(
+                      f"{route} HTML cache policy",
+                      sorted(directives) == sorted([
+                          "no-cache",
+                          "max-age=0",
+                          "must-revalidate"
+                      ])
+                  )
+
+              elif cache_mode == "immutable":
+                  verify(
+                      f"{route} immutable cache policy",
+                      sorted(directives) == sorted([
+                          "public",
+                          "max-age=31536000",
+                          "immutable"
+                      ])
+                  )
+
+              elif cache_mode == "static":
+                  verify(
+                      f"{route} static cache policy",
+                      sorted(directives) == sorted([
+                          "public",
+                          "max-age=3600"
+                      ])
+                  )
+
+              else:
+                  raise SystemExit("Unknown cache policy.")
+
+              verified_responses += 1
+              verified_bytes += len(body)
+
+              print(
+                  f"Verified response: {route}; "
+                  f"bytes={len(body)}; "
+                  f"sha256={sha256(body)}"
+              )
+
+              print(
+                  "CloudFront cache: "
+                  + headers.get("x-cache", "N/A")
+              )
+
+              return body
+
+          started = time.monotonic()
+
+          print("===== Homepage and SPA Validation =====")
+
+          homepage = verify_response(
+              "/", expected_html, {"text/html"}, "html"
+          )
+
+          verify_response(
+              "/index.html",
+              expected_html,
+              {"text/html"},
+              "html"
+          )
+
+          spa = verify_response(
+              "/mypage",
+              expected_html,
+              {"text/html"},
+              "html"
+          )
+
+          verify(
+              "Homepage and SPA HTML identical",
+              homepage == spa
+          )
+
+          print("===== Hashed Asset Validation =====")
+
+          asset_keys = []
+
+          for path in sorted(root.rglob("*")):
+              verify(
+                  f"No artifact symlink: {path.as_posix()}",
+                  not path.is_symlink()
+              )
+
+              if not path.is_file():
+                  continue
+
+              key = path.relative_to(root).as_posix()
+
+              if key.startswith("assets/"):
+                  verify(
+                      f"Allowed hashed asset: {key}",
+                      ASSET_PATTERN.fullmatch(key)
+                      is not None
+                  )
+
+                  asset_keys.append(key)
+
+          verify(
+              "JavaScript assets present",
+              any(
+                  key.lower().endswith(".js")
+                  for key in asset_keys
+              )
+          )
+
+          verify(
+              "CSS assets present",
+              any(
+                  key.lower().endswith(".css")
+                  for key in asset_keys
+              )
+          )
+
+          for key in asset_keys:
+              expected = expected_bytes(key)
+              suffix = Path(key).suffix.lower()
+
+              verify_response(
+                  "/" + key,
+                  expected,
+                  MIME_TYPES[suffix],
+                  "immutable"
+              )
+
+          print("===== Non-hashed Static File Validation =====")
+
+          static_count = 0
+
+          for key in ("favicon.svg", "icons.svg"):
+              if not (root / key).exists():
+                  continue
+
+              verify_response(
+                  "/" + key,
+                  expected_bytes(key),
+                  {"image/svg+xml"},
+                  "static"
+              )
+
+              static_count += 1
+
+          print("===== Public Release Validation =====")
+
+          live_version_bytes = verify_response(
+              "/version.json",
+              expected_version,
+              {"application/json"},
+              "html"
+          )
+
+          live_version = json.loads(
+              live_version_bytes.decode("utf-8")
+          )
+
+          verify(
+              "Live release ID matches CI artifact",
+              live_version.get("releaseId") == release_id
+          )
+
+          verify(
+              "Live commit matches deployment commit",
+              live_version.get("commit") == commit[:12]
+          )
+
+          verify(
+              "Live version metadata matches artifact",
+              live_version == public_version
+          )
+
+          elapsed = time.monotonic() - started
+
+          verify(
+              "All expected responses verified",
+              verified_responses ==
+              4 + len(asset_keys) + static_count
+          )
+
+          with open(
+              output_file, "a", encoding="utf-8"
+          ) as stream:
+              stream.write("smoke_status=success\n")
+              stream.write(f"verified_release_id={release_id}\n")
+              stream.write(f"verified_responses={verified_responses}\n")
+              stream.write(f"http_requests={requests}\n")
+              stream.write(f"retry_count={retries}\n")
+              stream.write(f"verified_bytes={verified_bytes}\n")
+              stream.write(f"smoke_seconds={elapsed:.2f}\n")
+
+          print("===== Production Smoke Test Totals =====")
+          print(f"Passed checks: {checks}/{checks}")
+          print("Failed checks: 0")
+          print(f"HTTP GET attempts: {requests}")
+          print(f"HTTP retries: {retries}")
+          print(f"Verified responses: {verified_responses}")
+          print(f"Verified hashed assets: {len(asset_keys)}")
+          print(f"Verified static files: {static_count}")
+          print(f"Verified response bytes: {verified_bytes}")
+          print("Response checksum coverage: 100%")
+          print(f"Release ID: {release_id}")
+          print(f"Invalidation ID: {invalidation_id}")
+          print(f"Smoke test duration: {elapsed:.2f}s")
+          print("GitHub step outputs written: 7")
+          print("AWS API calls performed: 0")
+          print("AWS resources modified: no")
+          print("Production HTTP smoke test: SUCCESS")
+          PY
+
+      - name: Record frontend deployment result
+        id: deployment-summary
+        if: ${{ always() }}
+        shell: bash
+        env:
+          DEPLOYMENT_STATUS: ${{ job.status }}
+          RELEASE_ID: ${{ inputs.target_release_id }}
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ inputs.artifact_sha256 }}
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          CLOUDFRONT_DISTRIBUTION_ID: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}
+          AWS_DEPLOYMENT_REGION: ${{ vars.AWS_REGION }}
+          OUTCOME_PREREQUISITES: ${{ steps.deployment-prerequisites.outcome }}
+          OUTCOME_DOWNLOAD: ${{ steps.artifact-download.outcome }}
+          OUTCOME_ARTIFACT: ${{ steps.artifact-verification.outcome }}
+          OUTCOME_FRESHNESS: ${{ steps.deployment-freshness.outcome }}
+          OUTCOME_AUTH: ${{ steps.aws-auth.outcome }}
+          OUTCOME_IDENTITY: ${{ steps.aws-identity.outcome }}
+          OUTCOME_TARGETS: ${{ steps.deployment-targets.outcome }}
+          OUTCOME_PREFLIGHT: ${{ steps.deployment-preflight.outcome }}
+          OUTCOME_HASHED: ${{ steps.upload-hashed-assets.outcome }}
+          OUTCOME_STATIC: ${{ steps.upload-static-files.outcome }}
+          OUTCOME_HTML: ${{ steps.upload-index-html.outcome }}
+          OUTCOME_INVALIDATION: ${{ steps.create-invalidation.outcome }}
+          OUTCOME_WAIT: ${{ steps.wait-invalidation.outcome }}
+          OUTCOME_SMOKE: ${{ steps.deployment-smoke-test.outcome }}
+          INVALIDATION_ID: ${{ steps.create-invalidation.outputs.invalidation_id }}
+          INVALIDATION_INITIAL_STATUS: ${{ steps.create-invalidation.outputs.invalidation_status }}
+          INVALIDATION_PATH_COUNT: ${{ steps.create-invalidation.outputs.invalidation_path_count }}
+          INVALIDATION_FINAL_STATUS: ${{ steps.wait-invalidation.outputs.invalidation_status }}
+          INVALIDATION_WAIT_SECONDS: ${{ steps.wait-invalidation.outputs.wait_seconds }}
+          INVALIDATION_POLL_COUNT: ${{ steps.wait-invalidation.outputs.poll_count }}
+          SMOKE_STATUS: ${{ steps.deployment-smoke-test.outputs.smoke_status }}
+          VERIFIED_RELEASE_ID: ${{ steps.deployment-smoke-test.outputs.verified_release_id }}
+          VERIFIED_RESPONSES: ${{ steps.deployment-smoke-test.outputs.verified_responses }}
+          HTTP_REQUESTS: ${{ steps.deployment-smoke-test.outputs.http_requests }}
+          HTTP_RETRIES: ${{ steps.deployment-smoke-test.outputs.retry_count }}
+          VERIFIED_BYTES: ${{ steps.deployment-smoke-test.outputs.verified_bytes }}
+          SMOKE_SECONDS: ${{ steps.deployment-smoke-test.outputs.smoke_seconds }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import re
+          from collections import Counter
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          STEPS = [
+              ("Deployment prerequisites", "PREREQUISITES"),
+              ("Artifact download", "DOWNLOAD"),
+              ("Artifact verification", "ARTIFACT"),
+              ("Commit freshness", "FRESHNESS"),
+              ("AWS OIDC authentication", "AUTH"),
+              ("AWS identity verification", "IDENTITY"),
+              ("AWS deployment targets", "TARGETS"),
+              ("Final deployment preflight", "PREFLIGHT"),
+              ("Hashed asset upload", "HASHED"),
+              ("Static file upload", "STATIC"),
+              ("Index HTML publication", "HTML"),
+              ("CloudFront invalidation request", "INVALIDATION"),
+              ("CloudFront invalidation completion", "WAIT"),
+              ("Production smoke test", "SMOKE")
+          ]
+
+          VALID_OUTCOMES = {
+              "success", "failure", "cancelled", "skipped"
+          }
+
+          def safe_value(name):
+              value = os.environ.get(name, "").strip()
+
+              if not value:
+                  return "N/A"
+
+              if (
+                  len(value) > 200
+                  or re.fullmatch(
+                      r"[A-Za-z0-9_./:@+\-]+", value
+                  ) is None
+              ):
+                  return "Invalid or unavailable"
+
+              return value
+
+          def outcome(name):
+              value = os.environ.get(
+                  "OUTCOME_" + name, ""
+              )
+
+              return (
+                  value if value in VALID_OUTCOMES
+                  else "unavailable"
+              )
+
+          def add_table(lines, rows):
+              lines.extend([
+                  "| Field | Value |",
+                  "|---|---|"
+              ])
+
+              for label, value in rows:
+                  lines.append(
+                      f"| {label} | {value} |"
+                  )
+
+              lines.append("")
+
+          results = [
+              (label, key, outcome(key))
+              for label, key in STEPS
+          ]
+
+          counts = Counter(
+              state for _, _, state in results
+          )
+
+          job_status = safe_value("DEPLOYMENT_STATUS")
+
+          release_id = safe_value("RELEASE_ID")
+          verified_release = safe_value(
+              "VERIFIED_RELEASE_ID"
+          )
+
+          all_steps_passed = (
+              counts["success"] == len(STEPS)
+          )
+
+          completion_verified = (
+              safe_value("INVALIDATION_FINAL_STATUS")
+              == "Completed"
+              and safe_value("SMOKE_STATUS") == "success"
+              and release_id == verified_release
+              and re.fullmatch(
+                  r"[a-f0-9]{12}-[1-9][0-9]*-[1-9][0-9]*",
+                  release_id
+              ) is not None
+          )
+
+          deployment_success = (
+              job_status == "success"
+              and all_steps_passed
+              and completion_verified
+          )
+
+          if deployment_success:
+              verdict = "SUCCESS"
+          elif job_status == "cancelled":
+              verdict = "CANCELLED"
+          elif (
+              job_status == "failure"
+              or counts["failure"] > 0
+          ):
+              verdict = "FAILURE"
+          else:
+              verdict = "INCOMPLETE OR UNVERIFIED"
+
+          recorded_at = datetime.now(
+              timezone.utc
+          ).isoformat(timespec="seconds")
+
+          lines = [
+              "# Frontend Rollback Report",
+              "",
+              f"**Deployment verdict: {verdict}**",
+              "",
+              "Status is recorded before the summary "
+              "step and post-job actions finish.",
+              "",
+              "## Deployment metadata",
+              ""
+          ]
+
+          add_table(lines, [
+              ("Job status before summary", job_status),
+              ("Environment", "production"),
+              ("Repository", safe_value("GITHUB_REPOSITORY")),
+              ("Branch", safe_value("GITHUB_REF")),
+              ("Workflow Commit SHA", safe_value("GITHUB_SHA")),
+              ("Target Commit SHA", safe_value("TARGET_SHA")),
+              ("Release ID", release_id),
+              ("Artifact ID", safe_value("ARTIFACT_ID")),
+              ("Artifact digest", safe_value("ARTIFACT_DIGEST")),
+              ("Run ID", safe_value("GITHUB_RUN_ID")),
+              ("Run attempt", safe_value("GITHUB_RUN_ATTEMPT")),
+              ("Trigger", safe_value("GITHUB_EVENT_NAME")),
+              ("Recorded UTC", recorded_at),
+              ("AWS region", safe_value("AWS_DEPLOYMENT_REGION")),
+              ("S3 bucket", safe_value("S3_BUCKET")),
+              ("CloudFront distribution",
+               safe_value("CLOUDFRONT_DISTRIBUTION_ID"))
+          ])
+
+          lines.extend([
+              "## Deployment step outcomes",
+              "",
+              "| Step | Outcome |",
+              "|---|---|"
+          ])
+
+          for label, _, state in results:
+              lines.append(
+                  f"| {label} | {state.upper()} |"
+              )
+
+          lines.extend([
+              "",
+              "## Outcome totals",
+              ""
+          ])
+
+          add_table(lines, [
+              ("Tracked steps", str(len(STEPS))),
+              ("Successful", str(counts["success"])),
+              ("Failed", str(counts["failure"])),
+              ("Cancelled", str(counts["cancelled"])),
+              ("Skipped", str(counts["skipped"])),
+              ("Unavailable", str(counts["unavailable"]))
+          ])
+
+          lines.extend([
+              "## CloudFront invalidation",
+              ""
+          ])
+
+          add_table(lines, [
+              ("Invalidation ID",
+               safe_value("INVALIDATION_ID")),
+              ("Initial status",
+               safe_value("INVALIDATION_INITIAL_STATUS")),
+              ("Final status",
+               safe_value("INVALIDATION_FINAL_STATUS")),
+              ("Requested paths",
+               safe_value("INVALIDATION_PATH_COUNT")),
+              ("Wait seconds",
+               safe_value("INVALIDATION_WAIT_SECONDS")),
+              ("Polling commands",
+               safe_value("INVALIDATION_POLL_COUNT"))
+          ])
+
+          lines.extend([
+              "## Production smoke test",
+              ""
+          ])
+
+          add_table(lines, [
+              ("Smoke status", safe_value("SMOKE_STATUS")),
+              ("Verified release ID", verified_release),
+              ("Verified responses",
+               safe_value("VERIFIED_RESPONSES")),
+              ("HTTP GET attempts",
+               safe_value("HTTP_REQUESTS")),
+              ("HTTP retries", safe_value("HTTP_RETRIES")),
+              ("Verified bytes", safe_value("VERIFIED_BYTES")),
+              ("Smoke test seconds",
+               safe_value("SMOKE_SECONDS"))
+          ])
+
+          lines.extend([
+              "## Deployment safety assessment",
+              ""
+          ])
+
+          write_steps = [
+              "HASHED", "STATIC", "HTML", "INVALIDATION"
+          ]
+
+          writes_may_have_started = any(
+              outcome(key) != "skipped"
+              for key in write_steps
+          )
+
+          if deployment_success:
+              lines.extend([
+                  "- All 14 tracked deployment steps succeeded.",
+                  "- CloudFront invalidation completion verified.",
+                  "- Production release identity verified.",
+                  "- Smoke test verified the expected response checksums.",
+                  "- Full application regression is separate."
+              ])
+
+          else:
+              failed = [
+                  label for label, _, state in results
+                  if state == "failure"
+              ]
+
+              cancelled = [
+                  label for label, _, state in results
+                  if state == "cancelled"
+              ]
+
+              unavailable = [
+                  label for label, _, state in results
+                  if state == "unavailable"
+              ]
+
+              if failed:
+                  lines.append("- Failed steps:")
+
+                  for label in failed:
+                      lines.append(f"  - {label}")
+
+              if cancelled:
+                  lines.append("- Cancelled steps:")
+
+                  for label in cancelled:
+                      lines.append(f"  - {label}")
+
+              if unavailable:
+                  lines.append("- Unavailable step outcomes:")
+
+                  for label in unavailable:
+                      lines.append(f"  - {label}")
+
+              if not failed and not cancelled:
+                  lines.append(
+                      "- No named failed step was identified. "
+                      "Inspect job setup, skipped steps, "
+                      "runner state and logs."
+                  )
+
+              if writes_may_have_started:
+                  lines.extend([
+                      "- Production mutations cannot be ruled out.",
+                      "- Partial deployment may have occurred.",
+                      "- Inspect S3 objects, invalidation state "
+                      "and the live release before retrying."
+                  ])
+
+              else:
+                  lines.append(
+                      "- All tracked production mutation steps "
+                      "were reported as skipped."
+                  )
+
+              lines.extend([
+                  "- Do not assume that the previous release "
+                  "is still fully intact.",
+                  "- Do not blindly rerun or overwrite production.",
+                  "- Use the documented recovery or rollback procedure.",
+                  "- Automatic rollback was not performed."
+              ])
+
+          lines.extend([
+              "",
+              "## Verification scope",
+              "",
+              "- This report covers the current deployment run.",
+              "- A successful smoke test does not prove "
+              "global CDN consistency or full application health.",
+              "- Missing metrics are reported as N/A, not zero.",
+              "- No credentials, tokens or secret values are recorded.",
+              "- The summary does not modify AWS resources.",
+              ""
+          ])
+
+          summary_path = os.environ.get(
+              "GITHUB_STEP_SUMMARY", ""
+          )
+
+          if not summary_path:
+              raise SystemExit(
+                  "GitHub step summary path unavailable."
+              )
+
+          report = "\n".join(lines) + "\n"
+
+          with Path(summary_path).open(
+              "a", encoding="utf-8"
+          ) as stream:
+              stream.write(report)
+
+          print("===== Deployment Summary Totals =====")
+          print(f"Deployment verdict: {verdict}")
+          print(f"Tracked deployment steps: {len(STEPS)}")
+          print(f"Successful steps: {counts['success']}")
+          print(f"Failed steps: {counts['failure']}")
+          print(f"Cancelled steps: {counts['cancelled']}")
+          print(f"Skipped steps: {counts['skipped']}")
+          print(f"Unavailable steps: {counts['unavailable']}")
+          print(f"Release ID: {release_id}")
+          print(f"Verified release ID: {verified_release}")
+          print("GitHub step summary written: yes")
+          print("AWS API calls performed: 0")
+          print("AWS resources modified: no")
+
+          if not deployment_success:
+              print(
+                  "::warning::Deployment was not verified "
+                  "as successful. Review the deployment summary."
+              )
+
+              if job_status == "success":
+                  raise SystemExit(
+                      "Deployment success evidence incomplete."
+                  )
+
+          print("Deployment summary generation: SUCCESS")
+          PY

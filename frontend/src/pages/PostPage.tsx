@@ -53,11 +53,8 @@ function PostPage() {
             await getPosts();
 
           setPosts(data);
-        } catch (error) {
-          console.error(
-            "게시글 조회 실패:",
-            error,
-          );
+        } catch {
+          ;
 
           setError(
             "게시글을 불러오지 못했습니다.",

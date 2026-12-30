@@ -1,35 +1,87 @@
 import api from "./client";
 
-// ========================================
-// AI 취미 분석 응답 타입
-// ========================================
+import type {
+    HobbyAnalysisResponse,
+} from "./aiTypes";
 
-export interface HobbyAnalysisStats {
-  totalRecords: number;
-  mostActiveHobby: string;
-  thisMonthCount: number;
-}
+import {
+    AiResponseValidationError,
+    validateHobbyAnalysisResponse,
+    validatePostSummary,
+} from "./aiResponseValidator";
 
-export interface HobbyAnalysisData {
-  type: string;
-  description: string;
-  stats: HobbyAnalysisStats;
-}
+export {
+    AI_HOBBY_TYPES,
+} from "./aiTypes";
 
-export interface HobbyAnalysisResponse {
-  message: string;
-  data: HobbyAnalysisData;
-}
+export type {
+    AiHobbyType,
+    HobbyAnalysisStats,
+    HobbyAnalysisData,
+    HobbyAnalysisResponse,
+} from "./aiTypes";
 
-// ========================================
-// AI 취미 유형 분석
-// POST /api/ai/me/hobby-analysis
-// ========================================
+export const analyzeHobby = async (
+    signal?: AbortSignal,
+): Promise<HobbyAnalysisResponse> => {
+    const response = await api.post<unknown>(
+        "/ai/me/hobby-analysis",
+        {},
+        {
+            timeout: 90000,
+            ...(signal ? { signal } : {}),
+        },
+    );
 
-export const analyzeHobby = async (): Promise<HobbyAnalysisResponse> => {
-  const response = await api.post<HobbyAnalysisResponse>(
-    "/ai/me/hobby-analysis",
-  );
+    return validateHobbyAnalysisResponse(
+        response.data,
+    );
+};
 
-  return response.data;
+export const summarizePost = async (
+    postId: number,
+    signal?: AbortSignal,
+): Promise<string> => {
+    if (
+        !Number.isSafeInteger(postId) ||
+        postId < 1 ||
+        postId > 2147483647
+    ) {
+        throw new RangeError(
+            "Invalid post ID.",
+        );
+    }
+
+    const response = await api.post<unknown>(
+        `/ai/posts/${postId}/summary`,
+        {},
+        {
+            timeout: 90000,
+            ...(signal ? { signal } : {}),
+        },
+    );
+
+    const envelope = response.data;
+
+    if (
+        typeof envelope !== "object" ||
+        envelope === null ||
+        !("message" in envelope) ||
+        typeof envelope.message !== "string" ||
+        !("data" in envelope)
+    ) {
+        throw new AiResponseValidationError();
+    }
+
+    const data = envelope.data;
+
+    if (
+        typeof data !== "object" ||
+        data === null ||
+        !("summary" in data)
+    ) {
+        throw new AiResponseValidationError();
+    }
+
+    return validatePostSummary(data.summary);
 };

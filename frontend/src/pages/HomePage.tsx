@@ -1,3 +1,5 @@
+import { useLogout } from "../auth/useLogout";
+import { useAuth } from "../auth/useAuth";
 import {
   Link,
   useNavigate,
@@ -10,10 +12,9 @@ function HomePage() {
   // 로그인 여부 확인
   // ========================================
 
-  const token =
-    localStorage.getItem("token");
+  const { isAuthenticated } = useAuth();
 
-  const isLoggedIn = !!token;
+  const isLoggedIn = isAuthenticated;
 
   // ========================================
   // 로그인 필요 페이지 이동
@@ -22,11 +23,6 @@ function HomePage() {
   const handleProtectedNavigation = (
     path: string,
   ) => {
-    if (!isLoggedIn) {
-      navigate("/login");
-      return;
-    }
-
     navigate(path);
   };
 
@@ -34,12 +30,7 @@ function HomePage() {
   // 로그아웃
   // ========================================
 
-  const handleLogout = () => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("user");
-
-    window.location.reload();
-  };
+  const { handleLogout, isLoggingOut, logoutError } = useLogout();
 
   return (
     <main className="min-h-screen bg-orange-50">
@@ -97,6 +88,7 @@ function HomePage() {
                 <button
                   type="button"
                   onClick={handleLogout}
+                  disabled={isLoggingOut}
                   className="rounded-lg border border-red-200 px-4 py-2 font-semibold text-red-500 transition hover:bg-red-50"
                 >
                   로그아웃
@@ -107,7 +99,12 @@ function HomePage() {
           </div>
 
         </div>
-      </header>
+      {logoutError && (
+    <p role="alert" className="text-sm text-red-500">
+        {logoutError}
+    </p>
+)}
+</header>
 
       {/* ========================================
           Main

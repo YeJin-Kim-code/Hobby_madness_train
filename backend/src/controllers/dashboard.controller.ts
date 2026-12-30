@@ -1,13 +1,14 @@
-import { Response } from "express";
+import { AppError } from "../errors/AppError";
+import { ErrorCode } from "../errors/ErrorCode";
+
+import type { Response, NextFunction } from "express";
 import { AuthRequest } from "../middlewares/auth.middleware";
 import * as dashboardService from "../services/dashboard.service";
 
-export const getDashboard = async (req: AuthRequest, res: Response) => {
+export const getDashboard = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     if (!req.user) {
-      return res.status(401).json({
-        message: "인증 정보가 없습니다.",
-      });
+      throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
     }
 
     const userId = req.user.userId;
@@ -19,10 +20,6 @@ export const getDashboard = async (req: AuthRequest, res: Response) => {
       data: dashboard,
     });
   } catch (error) {
-    console.error(error);
-
-    return res.status(500).json({
-      message: "대시보드 조회 실패",
-    });
+    next(error);
   }
 };

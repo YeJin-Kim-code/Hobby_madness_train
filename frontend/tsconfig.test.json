@@ -1,0 +1,21 @@
+{
+    "extends": "./tsconfig.app.json",
+    "compilerOptions": {
+        "noEmit": true,
+        "rootDir": ".",
+        "incremental": true,
+        "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.test.tsbuildinfo"
+    },
+    "include": [
+        "src",
+        "tests",
+        "vitest.config.ts"
+    ],
+    "exclude": [
+        "node_modules",
+        "dist",
+        "coverage",
+        "e2e",
+        "tests/e2e"
+    ]
+}

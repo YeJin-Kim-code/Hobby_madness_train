@@ -50,11 +50,8 @@ function DashboardPage() {
           await getDashboard();
 
         setDashboard(data);
-      } catch (error) {
-        console.error(
-          "Dashboard API 오류:",
-          error,
-        );
+      } catch {
+        ;
 
         setError(
           "대시보드 정보를 불러오지 못했습니다.",

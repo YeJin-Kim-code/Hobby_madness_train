@@ -105,11 +105,8 @@ function StampPage() {
 
         setStamps(stampData);
         setSummary(summaryData);
-      } catch (error) {
-        console.error(
-          "스탬프 조회 실패:",
-          error,
-        );
+      } catch {
+        ;
 
         setError(
           "스탬프 정보를 불러오지 못했습니다.",

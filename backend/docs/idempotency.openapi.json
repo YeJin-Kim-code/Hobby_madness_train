@@ -1,0 +1,415 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "HobbyStamp Idempotency API Contract",
+    "version": "1.0.0",
+    "description": "Partial API specification covering idempotency requirements. This is not a complete application API specification."
+  },
+  "paths": {
+    "/api/hobby-records": {
+      "post": {
+        "operationId": "hobby_record_create",
+        "summary": "HOBBY RECORD CREATE",
+        "x-idempotency-scope": "HOBBY_RECORD_CREATE",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Successful operation or replay of a previously completed response."
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidIdempotencyKey"
+          },
+          "401": {
+            "description": "Authentication required."
+          },
+          "409": {
+            "$ref": "#/components/responses/IdempotencyConflict"
+          },
+          "500": {
+            "description": "Internal error, including response storage failure."
+          }
+        }
+      }
+    },
+    "/api/hobby-records/{id}": {
+      "patch": {
+        "operationId": "hobby_record_update",
+        "summary": "HOBBY RECORD UPDATE",
+        "x-idempotency-scope": "HOBBY_RECORD_UPDATE",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation or replay of a previously completed response."
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidIdempotencyKey"
+          },
+          "401": {
+            "description": "Authentication required."
+          },
+          "409": {
+            "$ref": "#/components/responses/IdempotencyConflict"
+          },
+          "500": {
+            "description": "Internal error, including response storage failure."
+          }
+        }
+      },
+      "delete": {
+        "operationId": "hobby_record_delete",
+        "summary": "HOBBY RECORD DELETE",
+        "x-idempotency-scope": "HOBBY_RECORD_DELETE",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation or replay of a previously completed response."
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidIdempotencyKey"
+          },
+          "401": {
+            "description": "Authentication required."
+          },
+          "409": {
+            "$ref": "#/components/responses/IdempotencyConflict"
+          },
+          "500": {
+            "description": "Internal error, including response storage failure."
+          }
+        }
+      }
+    },
+    "/api/posts": {
+      "post": {
+        "operationId": "post_create",
+        "summary": "POST CREATE",
+        "x-idempotency-scope": "POST_CREATE",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Successful operation or replay of a previously completed response."
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidIdempotencyKey"
+          },
+          "401": {
+            "description": "Authentication required."
+          },
+          "409": {
+            "$ref": "#/components/responses/IdempotencyConflict"
+          },
+          "500": {
+            "description": "Internal error, including response storage failure."
+          }
+        }
+      }
+    },
+    "/api/posts/{id}": {
+      "put": {
+        "operationId": "post_update",
+        "summary": "POST UPDATE",
+        "x-idempotency-scope": "POST_UPDATE",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation or replay of a previously completed response."
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidIdempotencyKey"
+          },
+          "401": {
+            "description": "Authentication required."
+          },
+          "409": {
+            "$ref": "#/components/responses/IdempotencyConflict"
+          },
+          "500": {
+            "description": "Internal error, including response storage failure."
+          }
+        }
+      },
+      "delete": {
+        "operationId": "post_delete",
+        "summary": "POST DELETE",
+        "x-idempotency-scope": "POST_DELETE",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation or replay of a previously completed response."
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidIdempotencyKey"
+          },
+          "401": {
+            "description": "Authentication required."
+          },
+          "409": {
+            "$ref": "#/components/responses/IdempotencyConflict"
+          },
+          "500": {
+            "description": "Internal error, including response storage failure."
+          }
+        }
+      }
+    },
+    "/api/posts/{postId}/comments": {
+      "post": {
+        "operationId": "comment_create",
+        "summary": "COMMENT CREATE",
+        "x-idempotency-scope": "COMMENT_CREATE",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "postId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Successful operation or replay of a previously completed response."
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidIdempotencyKey"
+          },
+          "401": {
+            "description": "Authentication required."
+          },
+          "409": {
+            "$ref": "#/components/responses/IdempotencyConflict"
+          },
+          "500": {
+            "description": "Internal error, including response storage failure."
+          }
+        }
+      }
+    },
+    "/api/comments/{id}": {
+      "patch": {
+        "operationId": "comment_update",
+        "summary": "COMMENT UPDATE",
+        "x-idempotency-scope": "COMMENT_UPDATE",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation or replay of a previously completed response."
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidIdempotencyKey"
+          },
+          "401": {
+            "description": "Authentication required."
+          },
+          "409": {
+            "$ref": "#/components/responses/IdempotencyConflict"
+          },
+          "500": {
+            "description": "Internal error, including response storage failure."
+          }
+        }
+      },
+      "delete": {
+        "operationId": "comment_delete",
+        "summary": "COMMENT DELETE",
+        "x-idempotency-scope": "COMMENT_DELETE",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation or replay of a previously completed response."
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidIdempotencyKey"
+          },
+          "401": {
+            "description": "Authentication required."
+          },
+          "409": {
+            "$ref": "#/components/responses/IdempotencyConflict"
+          },
+          "500": {
+            "description": "Internal error, including response storage failure."
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    },
+    "parameters": {
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": true,
+        "description": "Generate a new key for each logical operation. Reuse the same key and payload when retrying. The default retention period is 24 hours.",
+        "schema": {
+          "type": "string",
+          "format": "uuid",
+          "minLength": 36,
+          "maxLength": 36,
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "example": "550e8400-e29b-41d4-a716-446655440000"
+      }
+    },
+    "responses": {
+      "InvalidIdempotencyKey": {
+        "description": "Missing or invalid Idempotency-Key, or invalid request data.",
+        "x-idempotency-error-codes": [
+          "IDEMPOTENCY_KEY_REQUIRED",
+          "IDEMPOTENCY_KEY_INVALID"
+        ]
+      },
+      "IdempotencyConflict": {
+        "description": "Key reused with different payload, request already processing, or processing ownership lost.",
+        "x-idempotency-error-codes": [
+          "IDEMPOTENCY_PAYLOAD_MISMATCH",
+          "IDEMPOTENCY_IN_PROGRESS",
+          "IDEMPOTENCY_OWNERSHIP_LOST"
+        ]
+      }
+    }
+  }
+}

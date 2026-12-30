@@ -1,4 +1,5 @@
-import { Router } from 'express';
+import { Router } from "express";
+
 import {
   createHobbyRecord,
   getHobbyRecords,
@@ -6,21 +7,72 @@ import {
   getHobbyRecordById,
   updateHobbyRecord,
   deleteHobbyRecord,
-} from '../controllers/hobby-record.controller';
-import { authenticate } from '../middlewares/auth.middleware';
+} from "../controllers/hobby-record.controller";
+
+import { authenticate } from "../middlewares/auth.middleware";
+import { validateRequest } from "../middlewares/validation.middleware";
+
+import {
+  createHobbyRecordBodySchema,
+  updateHobbyRecordBodySchema,
+  hobbyRecordIdParamsSchema,
+  hobbyRecordHobbyIdParamsSchema,
+} from "../schemas/hobby-record.schema";
 
 const router = Router();
 
-router.post('/', authenticate, createHobbyRecord);
+// 취미 기록 생성
+router.post(
+  "/",
+  authenticate,
+  validateRequest({
+    body: createHobbyRecordBodySchema,
+  }),
+  createHobbyRecord,
+);
 
-router.get('/', authenticate, getHobbyRecords);
+// 전체 취미 기록 조회
+router.get("/", authenticate, getHobbyRecords);
 
-router.get('/hobby/:hobbyId', authenticate, getHobbyRecordsByHobby);
+// 취미별 기록 조회
+router.get(
+  "/hobby/:hobbyId",
+  authenticate,
+  validateRequest({
+    params: hobbyRecordHobbyIdParamsSchema,
+  }),
+  getHobbyRecordsByHobby,
+);
 
-router.get('/:id', authenticate, getHobbyRecordById);
+// 취미 기록 상세 조회
+router.get(
+  "/:id",
+  authenticate,
+  validateRequest({
+    params: hobbyRecordIdParamsSchema,
+  }),
+  getHobbyRecordById,
+);
 
-router.patch('/:id', authenticate, updateHobbyRecord);
+// 취미 기록 수정
+router.patch(
+  "/:id",
+  authenticate,
+  validateRequest({
+    params: hobbyRecordIdParamsSchema,
+    body: updateHobbyRecordBodySchema,
+  }),
+  updateHobbyRecord,
+);
 
-router.delete('/:id', authenticate, deleteHobbyRecord);
+// 취미 기록 삭제
+router.delete(
+  "/:id",
+  authenticate,
+  validateRequest({
+    params: hobbyRecordIdParamsSchema,
+  }),
+  deleteHobbyRecord,
+);
 
 export default router;

@@ -1,177 +1,241 @@
-import { Request, Response } from "express";
+import { AppDataSource } from "../config/data-source";
+import { executeIdempotentRequest } from "../services/idempotency-executor.service";
+import { IdempotencyApiScope } from "../utils/idempotency-scope";
+import { readIdempotencyKey } from "../utils/idempotency-header";
+
+import type { Request, Response, NextFunction } from "express";
+
+import { AppError } from "../errors/AppError";
+import { ErrorCode } from "../errors/ErrorCode";
+
+import type { AuthRequest } from "../middlewares/auth.middleware";
+
+import type {
+  CreateCommentBody,
+  UpdateCommentBody,
+  CommentPostIdParams,
+  CommentIdParams,
+} from "../schemas/comment.schema";
+
 import * as commentService from "../services/comment.service";
 
+// ========================================
+// 검증 완료 데이터 확인
+// ========================================
 
+function requireValidated<T>(value: T | undefined): T {
+  if (value === undefined) {
+    throw new AppError(
+      500,
+      ErrorCode.INTERNAL_SERVER_ERROR,
+      "서버 오류가 발생했습니다.",
+    );
+  }
+
+  return value;
+}
+
+// ========================================
 // 댓글 작성
+// ========================================
+
 export const createComment = async (
   req: Request,
-  res: Response
+  res: Response,
+  next: NextFunction,
 ) => {
   try {
-    const userId = (req as any).user.userId;
-    const postId = Number(req.params.postId);
+    const user = (req as AuthRequest).user;
 
-    const { content } = req.body;
-
-    if (!content) {
-      return res.status(400).json({
-        message: "댓글 내용을 입력해주세요.",
-      });
+    if (!user) {
+      throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
     }
 
-    const comment = await commentService.createComment(
-      userId,
-      postId,
-      content
+    const params = requireValidated(
+      res.locals.validated?.params as CommentPostIdParams | undefined,
     );
 
-    return res.status(201).json({
-      message: "댓글 작성 성공",
-      data: comment,
-    });
+    const body = requireValidated(
+      res.locals.validated?.body as CreateCommentBody | undefined,
+    );
+
+    const result = await executeIdempotentRequest(
+      AppDataSource.manager,
+      {
+        context: {
+          userId: user.userId,
+          apiScope: IdempotencyApiScope.COMMENT_CREATE,
+          key: readIdempotencyKey(req),
+          method: req.method,
+          params,
+          query: {},
+          body,
+        },
+
+        async operation(manager, context) {
+          const comment = await commentService.createComment(
+            context.userId,
+            (context.params as CommentPostIdParams).postId,
+            (context.body as CreateCommentBody).content,
+            manager,
+          );
+
+          return {
+            statusCode: 201,
+            body: {
+              message: "댓글 작성 성공",
+              data: comment,
+            },
+          };
+        },
+      },
+    );
+
+    return res.status(result.statusCode).json(result.body);
   } catch (error) {
-    console.error(error);
-
-    if (error instanceof Error) {
-      if (error.message === "USER_NOT_FOUND") {
-        return res.status(404).json({
-          message: "사용자를 찾을 수 없습니다.",
-        });
-      }
-
-      if (error.message === "POST_NOT_FOUND") {
-        return res.status(404).json({
-          message: "게시글을 찾을 수 없습니다.",
-        });
-      }
-    }
-
-    return res.status(500).json({
-      message: "댓글 작성 실패",
-    });
+    next(error);
   }
 };
 
-
+// ========================================
 // 댓글 조회
+// ========================================
+
 export const getComments = async (
-  req: Request,
-  res: Response
+  _req: Request,
+  res: Response,
+  next: NextFunction,
 ) => {
   try {
-    const postId = Number(req.params.postId);
+    const params = requireValidated(
+      res.locals.validated?.params as CommentPostIdParams | undefined,
+    );
 
-    const comments = await commentService.getComments(postId);
+    const comments = await commentService.getComments(params.postId);
 
     return res.status(200).json({
       message: "댓글 조회 성공",
       data: comments,
     });
   } catch (error) {
-    console.error(error);
-
-    if (error instanceof Error) {
-      if (error.message === "POST_NOT_FOUND") {
-        return res.status(404).json({
-          message: "게시글을 찾을 수 없습니다.",
-        });
-      }
-    }
-
-    return res.status(500).json({
-      message: "댓글 조회 실패",
-    });
+    next(error);
   }
 };
 
-
+// ========================================
 // 댓글 수정
+// ========================================
+
 export const updateComment = async (
   req: Request,
-  res: Response
+  res: Response,
+  next: NextFunction,
 ) => {
   try {
-    const userId = (req as any).user.userId;
-    const commentId = Number(req.params.id);
+    const user = (req as AuthRequest).user;
 
-    const { content } = req.body;
-
-    if (!content) {
-      return res.status(400).json({
-        message: "댓글 내용을 입력해주세요.",
-      });
+    if (!user) {
+      throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
     }
 
-    const comment = await commentService.updateComment(
-      userId,
-      commentId,
-      content
+    const params = requireValidated(
+      res.locals.validated?.params as CommentIdParams | undefined,
     );
 
-    return res.status(200).json({
-      message: "댓글 수정 성공",
-      data: comment,
-    });
+    const body = requireValidated(
+      res.locals.validated?.body as UpdateCommentBody | undefined,
+    );
+
+    const result = await executeIdempotentRequest(
+      AppDataSource.manager,
+      {
+        context: {
+          userId: user.userId,
+          apiScope: IdempotencyApiScope.COMMENT_UPDATE,
+          key: readIdempotencyKey(req),
+          method: req.method,
+          params,
+          query: {},
+          body,
+        },
+
+        async operation(manager, context) {
+          const comment = await commentService.updateComment(
+            context.userId,
+            (context.params as CommentIdParams).id,
+            (context.body as UpdateCommentBody).content,
+            manager,
+          );
+
+          return {
+            statusCode: 200,
+            body: {
+              message: "댓글 수정 성공",
+              data: comment,
+            },
+          };
+        },
+      },
+    );
+
+    return res.status(result.statusCode).json(result.body);
   } catch (error) {
-    console.error(error);
-
-    if (error instanceof Error) {
-      if (error.message === "COMMENT_NOT_FOUND") {
-        return res.status(404).json({
-          message: "댓글을 찾을 수 없습니다.",
-        });
-      }
-
-      if (error.message === "FORBIDDEN") {
-        return res.status(403).json({
-          message: "댓글 수정 권한이 없습니다.",
-        });
-      }
-    }
-
-    return res.status(500).json({
-      message: "댓글 수정 실패",
-    });
+    next(error);
   }
 };
 
-
+// ========================================
 // 댓글 삭제
+// ========================================
+
 export const deleteComment = async (
   req: Request,
-  res: Response
+  res: Response,
+  next: NextFunction,
 ) => {
   try {
-    const userId = (req as any).user.userId;
-    const commentId = Number(req.params.id);
+    const user = (req as AuthRequest).user;
 
-    await commentService.deleteComment(
-      userId,
-      commentId
-    );
-
-    return res.status(200).json({
-      message: "댓글 삭제 성공",
-    });
-  } catch (error) {
-    console.error(error);
-
-    if (error instanceof Error) {
-      if (error.message === "COMMENT_NOT_FOUND") {
-        return res.status(404).json({
-          message: "댓글을 찾을 수 없습니다.",
-        });
-      }
-
-      if (error.message === "FORBIDDEN") {
-        return res.status(403).json({
-          message: "댓글 삭제 권한이 없습니다.",
-        });
-      }
+    if (!user) {
+      throw new AppError(401, ErrorCode.UNAUTHORIZED, "인증 정보가 없습니다.");
     }
 
-    return res.status(500).json({
-      message: "댓글 삭제 실패",
-    });
+    const params = requireValidated(
+      res.locals.validated?.params as CommentIdParams | undefined,
+    );
+
+    const result = await executeIdempotentRequest(
+      AppDataSource.manager,
+      {
+        context: {
+          userId: user.userId,
+          apiScope: IdempotencyApiScope.COMMENT_DELETE,
+          key: readIdempotencyKey(req),
+          method: req.method,
+          params,
+          query: {},
+          body: {},
+        },
+
+        async operation(manager, context) {
+          await commentService.deleteComment(
+            context.userId,
+            (context.params as CommentIdParams).id,
+            manager,
+          );
+
+          return {
+            statusCode: 200,
+            body: {
+              message: "댓글 삭제 성공",
+            },
+          };
+        },
+      },
+    );
+
+    return res.status(result.statusCode).json(result.body);
+  } catch (error) {
+    next(error);
   }
 };

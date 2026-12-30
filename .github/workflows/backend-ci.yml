@@ -1,0 +1,1670 @@
+name: Backend CI
+
+on:
+  pull_request:
+    branches:
+      - main
+      - develop
+  push:
+    branches:
+      - main
+      - develop
+      - 'feature/**'
+      - 'fix/**'
+      - 'refactor/**'
+      - 'docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hobbystamp-backend-ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  ci:
+    name: Backend CI
+    outputs:
+      release_id: ${{ steps.backend_artifact_verified.outputs.release_id }}
+      artifact_id: ${{ steps.backend_artifact_verified.outputs.artifact_id }}
+      artifact_digest: ${{ steps.backend_artifact_verified.outputs.artifact_digest }}
+      archive_sha256: ${{ steps.backend_artifact_verified.outputs.archive_sha256 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+
+    defaults:
+      run:
+        shell: bash
+        working-directory: backend
+
+    steps:
+      - name: Checkout repository
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        timeout-minutes: 3
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: backend/.nvmrc
+
+      - name: Verify runtime versions
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = "v22.23.2"
+          test "$(npm --version)" = "10.9.8"
+          node --version
+          npm --version
+
+      - name: Run isolated deployment script tests
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          bash tests/deployment/run-ci.sh
+      - name: Install dependencies
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          npm ci --include=dev --include=optional --engine-strict --no-audit --no-fund
+
+      - name: Audit dependency security
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          umask 077
+
+          audit_directory="$(mktemp -d "$RUNNER_TEMP/hobbystamp-ci-audit.XXXXXXXX")"
+          chmod 700 "$audit_directory"
+
+          audit_file="$audit_directory/npm-audit.json"
+          audit_exit=0
+
+          npm audit \
+            --include=dev \
+            --include=optional \
+            --include=peer \
+            --audit-level=high \
+            --json \
+            > "$audit_file" || audit_exit=$?
+
+          test -s "$audit_file"
+
+          AUDIT_REPORT_PATH="$audit_file" \
+          AUDIT_EXIT_CODE="$audit_exit" \
+          node --input-type=commonjs <<'NODE'
+          const assert = require("node:assert/strict");
+          const fs = require("node:fs");
+
+          function main() {
+            const report = JSON.parse(
+              fs.readFileSync(
+                process.env.AUDIT_REPORT_PATH,
+                "utf8"
+              )
+            );
+
+            const exitCode = Number(process.env.AUDIT_EXIT_CODE);
+
+            assert.ok(Number.isInteger(exitCode));
+            assert.ok(exitCode >= 0);
+
+            if (report.error) {
+              throw new Error("npm audit service returned an error");
+            }
+
+            assert.equal(report.auditReportVersion, 2);
+
+            assert.ok(
+              report.vulnerabilities &&
+              typeof report.vulnerabilities === "object" &&
+              !Array.isArray(report.vulnerabilities)
+            );
+
+            const counts = report.metadata?.vulnerabilities;
+
+            assert.ok(counts);
+
+            const levels = [
+              "info",
+              "low",
+              "moderate",
+              "high",
+              "critical"
+            ];
+
+            for (const level of [...levels, "total"]) {
+              assert.ok(Number.isSafeInteger(counts[level]));
+              assert.ok(counts[level] >= 0);
+            }
+
+            const calculatedTotal = levels.reduce(
+              (sum, level) => sum + counts[level],
+              0
+            );
+
+            assert.equal(calculatedTotal, counts.total);
+
+            const observed = Object.fromEntries(
+              levels.map(level => [level, 0])
+            );
+
+            for (const vulnerability of Object.values(
+              report.vulnerabilities
+            )) {
+              assert.ok(levels.includes(vulnerability.severity));
+              observed[vulnerability.severity]++;
+            }
+
+            for (const level of levels) {
+              assert.equal(observed[level], counts[level]);
+            }
+
+            console.log("===== Dependency Security Audit =====");
+
+            for (const level of levels) {
+              console.log(level + ": " + counts[level]);
+            }
+
+            console.log("Total vulnerabilities: " + counts.total);
+            console.log("Audit exit code: " + exitCode);
+
+            if (counts.high > 0 || counts.critical > 0) {
+              console.error(
+                "Security gate failed: high or critical vulnerabilities"
+              );
+              process.exitCode = 1;
+              return;
+            }
+
+            if (exitCode !== 0) {
+              throw new Error("npm audit returned an unexpected failure");
+            }
+
+            console.log("High vulnerabilities: 0");
+            console.log("Critical vulnerabilities: 0");
+            console.log("Dependency security gate: PASS");
+          }
+
+          try {
+            main();
+          } catch {
+            console.error(
+              "Dependency audit failed or returned invalid results"
+            );
+            process.exitCode = 1;
+          }
+          NODE
+
+      - name: TypeScript checks
+        timeout-minutes: 3
+        run: npm run typecheck:all
+
+      - name: Production build
+        timeout-minutes: 3
+        run: npm run build
+
+      - name: Generate isolated test environment
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          umask 077
+
+          command -v openssl >/dev/null
+
+          root_password="$(openssl rand -hex 32)"
+          test_password="$(openssl rand -hex 32)"
+          jwt_secret="$(openssl rand -hex 32)"
+
+          printf '::add-mask::%s\n' "$root_password"
+          printf '::add-mask::%s\n' "$test_password"
+          printf '::add-mask::%s\n' "$jwt_secret"
+
+          for value in "$root_password" "$test_password" "$jwt_secret"; do
+            if [[ ! "$value" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "Generated credential format is invalid."
+              exit 1
+            fi
+          done
+
+          if [[ "$root_password" == "$test_password" ||
+                "$root_password" == "$jwt_secret" ||
+                "$test_password" == "$jwt_secret" ]]; then
+            echo "Generated credentials must be independent."
+            exit 1
+          fi
+
+          ca_directory="$(mktemp -d "$RUNNER_TEMP/hobbystamp-ci-tls.XXXXXXXX")"
+          chmod 700 "$ca_directory"
+          ca_path="$ca_directory/ca.pem"
+
+          {
+            printf 'CI=true\n'
+            printf 'NODE_ENV=test\n'
+            printf 'TEST_DB_HOST=127.0.0.1\n'
+            printf 'TEST_DB_PORT=3306\n'
+            printf 'TEST_DB_DATABASE=hobbystamp_test\n'
+            printf 'TEST_DB_USERNAME=hobbystamp_test_user\n'
+            printf 'TEST_DB_PASSWORD=%s\n' "$test_password"
+            printf 'TEST_JWT_SECRET=%s\n' "$jwt_secret"
+            printf 'TEST_AI_MODE=mock\n'
+            printf 'TEST_DB_ALLOW_DOCKER_ACCOUNT=true\n'
+            printf 'TEST_DB_SSL_CA_PATH=%s\n' "$ca_path"
+            printf 'MYSQL_ROOT_PASSWORD=%s\n' "$root_password"
+            printf 'MYSQL_PASSWORD=%s\n' "$test_password"
+            printf 'AI_ENABLED=false\n'
+            printf 'LOG_LEVEL=silent\n'
+            printf 'DOTENV_CONFIG_QUIET=true\n'
+          } >> "$GITHUB_ENV"
+
+          unset root_password test_password jwt_secret value
+
+          echo "Isolated test environment prepared."
+          echo "Generated credentials: 3"
+          echo "Credential format validation: PASS"
+          echo "Credential independence: PASS"
+          echo "Production secrets used: no"
+
+      - name: Start isolated MySQL
+        timeout-minutes: 5
+        env:
+          MYSQL_IMAGE: mysql:8.4.9@sha256:c36050afdca850f23cef85703f84c7531a5ae155a11b5ee1c60acb09937c4084
+          MYSQL_DATABASE: hobbystamp_test
+          MYSQL_USER: hobbystamp_test_user
+        run: |
+          set -euo pipefail
+
+          : "${MYSQL_ROOT_PASSWORD:?Missing generated root password}"
+          : "${MYSQL_PASSWORD:?Missing generated test password}"
+
+          if [[ "$MYSQL_ROOT_PASSWORD" == "$MYSQL_PASSWORD" ]]; then
+            echo "Database credentials must be independent."
+            exit 1
+          fi
+
+          if docker container inspect hobbystamp-ci-mysql >/dev/null 2>&1; then
+            echo "Unexpected existing test container."
+            exit 1
+          fi
+
+          docker pull "$MYSQL_IMAGE"
+
+          docker run --detach \
+            --name hobbystamp-ci-mysql \
+            --label hobbystamp.purpose=backend-ci \
+            --publish 127.0.0.1:3306:3306 \
+            --env MYSQL_ROOT_PASSWORD \
+            --env MYSQL_DATABASE \
+            --env MYSQL_USER \
+            --env MYSQL_PASSWORD \
+            --memory 1536m \
+            --cpus 2 \
+            --restart no \
+            "$MYSQL_IMAGE" \
+            --require-secure-transport=ON \
+            --skip-name-resolve=ON
+
+          echo "Isolated MySQL container started."
+
+      - name: Wait for isolated MySQL
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+
+          for attempt in $(seq 1 60); do
+            running="$(docker inspect \
+              --format '{{.State.Running}}' \
+              hobbystamp-ci-mysql)"
+
+            if [[ "$running" != "true" ]]; then
+              echo "Test MySQL container stopped unexpectedly."
+              exit 1
+            fi
+
+            if docker exec hobbystamp-ci-mysql \
+              mysqladmin \
+              --protocol=TCP \
+              --host=127.0.0.1 \
+              --port=3306 \
+              --ssl-mode=REQUIRED \
+              --silent ping >/dev/null 2>&1; then
+              echo "MySQL TCP readiness probe passed."
+              exit 0
+            fi
+
+            sleep 2
+          done
+
+          echo "MySQL readiness timeout."
+          exit 1
+
+      - name: Prepare test database TLS
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          umask 077
+
+          : "${TEST_DB_SSL_CA_PATH:?Missing test CA path}"
+
+          case "$TEST_DB_SSL_CA_PATH" in
+            "$RUNNER_TEMP"/hobbystamp-ci-tls.*/ca.pem) ;;
+            *)
+              echo "Unexpected test CA path."
+              exit 1
+              ;;
+          esac
+
+          test -d "$(dirname "$TEST_DB_SSL_CA_PATH")"
+          test ! -e "$TEST_DB_SSL_CA_PATH"
+
+          docker cp \
+            hobbystamp-ci-mysql:/var/lib/mysql/ca.pem \
+            "$TEST_DB_SSL_CA_PATH"
+
+          chmod 600 "$TEST_DB_SSL_CA_PATH"
+          test -s "$TEST_DB_SSL_CA_PATH"
+
+          openssl x509 \
+            -in "$TEST_DB_SSL_CA_PATH" \
+            -noout -checkend 0
+
+          echo "Test database CA prepared."
+
+      - name: Verify authenticated test database
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+
+          node --input-type=commonjs <<'NODE'
+          const assert = require("node:assert/strict");
+          const fs = require("node:fs");
+          const mysql = require("mysql2/promise");
+
+          async function main() {
+            const env = process.env;
+
+            assert.equal(env.CI, "true");
+            assert.equal(env.NODE_ENV, "test");
+            assert.equal(env.TEST_DB_HOST, "127.0.0.1");
+            assert.equal(env.TEST_DB_PORT, "3306");
+            assert.equal(env.TEST_DB_DATABASE, "hobbystamp_test");
+            assert.equal(env.TEST_DB_USERNAME, "hobbystamp_test_user");
+            assert.equal(env.TEST_DB_ALLOW_DOCKER_ACCOUNT, "true");
+            assert.equal(env.TEST_AI_MODE, "mock");
+
+            assert.match(env.TEST_DB_PASSWORD || "", /^[0-9a-f]{64}$/);
+            assert.match(env.TEST_JWT_SECRET || "", /^[0-9a-f]{64}$/);
+
+            const options = {
+              host: env.TEST_DB_HOST,
+              port: Number(env.TEST_DB_PORT),
+              database: env.TEST_DB_DATABASE,
+              user: env.TEST_DB_USERNAME,
+              password: env.TEST_DB_PASSWORD,
+              connectTimeout: 3000,
+              ssl: {
+                ca: fs.readFileSync(env.TEST_DB_SSL_CA_PATH),
+                rejectUnauthorized: true,
+                minVersion: "TLSv1.2"
+              }
+            };
+
+            let connection;
+
+            for (let attempt = 1; attempt <= 30; attempt++) {
+              try {
+                connection = await mysql.createConnection(options);
+                break;
+              } catch {
+                if (attempt === 30) {
+                  throw new Error("Authenticated DB readiness timeout");
+                }
+                await new Promise(resolve => setTimeout(resolve, 2000));
+              }
+            }
+
+            try {
+              const [identity] = await connection.query(
+                "SELECT DATABASE() AS databaseName, " +
+                "CURRENT_USER() AS accountName, VERSION() AS version"
+              );
+
+              assert.equal(identity.length, 1);
+              assert.equal(identity[0].databaseName, "hobbystamp_test");
+              assert.equal(identity[0].accountName, "hobbystamp_test_user@%");
+              assert.match(identity[0].version, /^8\.4\.9(?:$|[-+])/);
+
+              const [transport] = await connection.query(
+                "SHOW VARIABLES LIKE 'require_secure_transport'"
+              );
+
+              assert.equal(transport[0].Value, "ON");
+
+              const [cipher] = await connection.query(
+                "SHOW SESSION STATUS LIKE 'Ssl_cipher'"
+              );
+
+              const [tlsVersion] = await connection.query(
+                "SHOW SESSION STATUS LIKE 'Ssl_version'"
+              );
+
+              assert.ok(cipher[0].Value);
+              assert.match(tlsVersion[0].Value, /^TLSv1\.[23]$/);
+
+              const [grantRows] = await connection.query("SHOW GRANTS");
+
+              const grants = grantRows.map(row =>
+                String(Object.values(row)[0])
+              );
+
+              assert.equal(grants.length, 2);
+
+              assert.ok(grants.some(grant =>
+                /^GRANT USAGE ON \*\.\* TO /i.test(grant)
+              ));
+
+              assert.ok(grants.some(grant =>
+                /^GRANT ALL PRIVILEGES ON `hobbystamp\\_test`\.\* TO /i.test(grant)
+              ));
+
+              assert.ok(grants.every(grant =>
+                !/WITH GRANT OPTION/i.test(grant)
+              ));
+
+              const [tables] = await connection.query(
+                "SELECT TABLE_NAME FROM information_schema.TABLES " +
+                "WHERE TABLE_SCHEMA = DATABASE()"
+              );
+
+              assert.equal(tables.length, 0);
+
+              console.log("Database identity: PASS");
+              console.log("MySQL version: " + identity[0].version);
+              console.log("Authenticated TLS connection: PASS");
+              console.log("TLS version: " + tlsVersion[0].Value);
+              console.log("Secure transport required: PASS");
+              console.log("Test database grant scope: PASS");
+              console.log("Initial database tables: 0");
+            } finally {
+              await connection.end();
+            }
+
+            let insecureConnection;
+            let rejected = false;
+
+            try {
+              const { ssl, ...insecureOptions } = options;
+              insecureConnection = await mysql.createConnection(insecureOptions);
+            } catch (error) {
+              assert.equal(error.errno, 3159);
+              rejected = true;
+            } finally {
+              if (insecureConnection) {
+                await insecureConnection.end();
+              }
+            }
+
+            assert.equal(rejected, true);
+            console.log("Unencrypted connection rejected: PASS");
+          }
+
+          main().catch(error => {
+            console.error(
+              "Database verification failed: " +
+              (error.code || error.name || "UNKNOWN")
+            );
+            process.exitCode = 1;
+          });
+          NODE
+
+      - name: Apply test database migrations
+        timeout-minutes: 5
+        run: npm run test:db:migrate
+
+      - name: Verify migrated test database
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+
+          node --input-type=commonjs <<'NODE'
+          const assert = require("node:assert/strict");
+          const fs = require("node:fs");
+          const mysql = require("mysql2/promise");
+
+          function verifySchemaTables(tables) {
+            const expected = [
+              "ai_global_daily_usage",
+              "ai_hobby_analysis_cache",
+              "ai_hobby_data_revisions",
+              "ai_request_locks",
+              "ai_user_daily_usage",
+              "comments",
+              "hobbies",
+              "hobby_records",
+              "idempotency_records",
+              "migrations",
+              "posts",
+              "rate_limit_counters",
+              "refresh_tokens",
+              "stamps",
+              "user_hobbies",
+              "users"
+            ].sort();
+
+            assert.ok(Array.isArray(tables), "SCHEMA_INVALID_RESULT");
+
+            const actual = tables.map(row => row.tableName);
+
+            assert.ok(
+              actual.every(name =>
+                typeof name === "string" &&
+                /^[a-z0-9_]{1,64}$/.test(name)
+              ),
+              "SCHEMA_INVALID_TABLE_NAME"
+            );
+
+            const unique = new Set(actual);
+
+            const missing = expected.filter(name => !unique.has(name));
+            const unexpected = actual.filter(name => !expected.includes(name));
+
+            console.log("Expected table count: " + expected.length);
+            console.log("Observed table count: " + actual.length);
+            console.log("Missing tables: " + (missing.join(", ") || "none"));
+            console.log("Unexpected tables: " + (unexpected.join(", ") || "none"));
+
+            assert.equal(unique.size, actual.length, "SCHEMA_DUPLICATE_TABLE");
+            assert.equal(missing.length, 0, "SCHEMA_MISSING_TABLE");
+            assert.equal(unexpected.length, 0, "SCHEMA_UNEXPECTED_TABLE");
+            assert.deepEqual([...actual].sort(), expected, "SCHEMA_TABLE_SET_MISMATCH");
+
+            console.log("Exact database schema contract: PASS");
+          }
+
+          async function main() {
+            const env = process.env;
+
+            assert.equal(env.NODE_ENV, "test", "MIGRATED_DB_CHECK_01");
+            assert.equal(env.TEST_DB_HOST, "127.0.0.1", "MIGRATED_DB_CHECK_02");
+            assert.equal(env.TEST_DB_DATABASE, "hobbystamp_test", "MIGRATED_DB_CHECK_03");
+            assert.equal(env.TEST_DB_USERNAME, "hobbystamp_test_user", "MIGRATED_DB_CHECK_04");
+
+            const connection = await mysql.createConnection({
+              host: env.TEST_DB_HOST,
+              port: Number(env.TEST_DB_PORT),
+              database: env.TEST_DB_DATABASE,
+              user: env.TEST_DB_USERNAME,
+              password: env.TEST_DB_PASSWORD,
+              connectTimeout: 3000,
+              ssl: {
+                ca: fs.readFileSync(env.TEST_DB_SSL_CA_PATH),
+                rejectUnauthorized: true,
+                minVersion: "TLSv1.2"
+              }
+            });
+
+            try {
+              const [identity] = await connection.query(
+                "SELECT DATABASE() AS databaseName, CURRENT_USER() AS accountName"
+              );
+
+              assert.equal(identity[0].databaseName, "hobbystamp_test", "MIGRATED_DB_CHECK_05");
+              assert.equal(identity[0].accountName, "hobbystamp_test_user@%", "MIGRATED_DB_CHECK_06");
+
+              const [cipher] = await connection.query(
+                "SHOW SESSION STATUS LIKE 'Ssl_cipher'"
+              );
+
+              assert.ok(cipher[0].Value, "MIGRATED_DB_CHECK_07");
+
+              const [migrations] = await connection.query(
+                "SELECT name FROM migrations ORDER BY id"
+              );
+
+              console.log("Observed migration count: " + migrations.length);
+              assert.equal(migrations.length, 11, "MIGRATED_DB_CHECK_08");
+              assert.equal(new Set(migrations.map(row => row.name)).size, 11, "MIGRATED_DB_CHECK_09");
+
+              const [tables] = await connection.query(
+                "SELECT TABLE_NAME AS tableName " +
+                "FROM information_schema.TABLES " +
+                "WHERE TABLE_SCHEMA = DATABASE() " +
+                "AND TABLE_TYPE = 'BASE TABLE'"
+              );
+
+              console.log("Observed table count: " + tables.length);
+              verifySchemaTables(tables);
+
+              let totalRows = 0;
+
+              for (const table of tables) {
+                if (table.tableName === "migrations") continue;
+
+                const [rows] = await connection.query(
+                  "SELECT COUNT(*) AS total FROM ??",
+                  [table.tableName]
+                );
+
+                totalRows += Number(rows[0].total);
+              }
+
+              console.log("Observed non-migration rows: " + totalRows);
+              assert.equal(totalRows, 0, "MIGRATED_DB_CHECK_11");
+
+              const [locks] = await connection.query(
+                "SELECT IS_FREE_LOCK(?) AS lockFree",
+                ["hobbystamp_test:lifecycle:v1"]
+              );
+
+              console.log("Observed lifecycle lock free: " + Number(locks[0].lockFree));
+              assert.equal(Number(locks[0].lockFree), 1, "MIGRATED_DB_CHECK_12");
+
+              console.log("Applied migrations: 11/11");
+              console.log("Database tables: 16/16");
+              console.log("Non-migration rows: 0");
+              console.log("Lifecycle lock released: PASS");
+              console.log("Test database preparation: PASS");
+            } finally {
+              await connection.end();
+            }
+          }
+
+          main().catch(error => {
+            if (
+              error.code === "ERR_ASSERTION" &&
+              /^(?:(?:MIGRATED_DB|FINAL_DB)_CHECK_[0-9]{2}|SCHEMA_[A-Z_]+)(?:\s|$)/.test(error.message)
+            ) {
+              console.error("Failed assertion: " + error.message.match(/^(?:(?:MIGRATED_DB|FINAL_DB)_CHECK_[0-9]{2}|SCHEMA_[A-Z_]+)/)[0]);
+            }
+            console.error(
+              "Migrated database verification failed: " +
+              (error.code || error.name || "UNKNOWN")
+            );
+            process.exitCode = 1;
+          });
+          NODE
+
+      - name: Prepare test result directory
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          umask 077
+
+          result_directory="$(mktemp -d "$RUNNER_TEMP/hobbystamp-ci-results.XXXXXXXX")"
+          chmod 700 "$result_directory"
+
+          printf 'CI_TEST_RESULTS_DIR=%s\n' "$result_directory" >> "$GITHUB_ENV"
+
+          echo "Test result directory prepared."
+
+      - name: Run full backend tests with coverage
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          test -d "$CI_TEST_RESULTS_DIR"
+          npm test -- tests/unit tests/integration tests/smoke \
+            --coverage.enabled=true \
+            --coverage.provider=v8 \
+            "--coverage.include=src/**/*.ts" \
+            "--coverage.include=dist/**/*.js" \
+            --coverage.excludeAfterRemap=true \
+            "--coverage.reportsDirectory=$CI_TEST_RESULTS_DIR/coverage" \
+            --coverage.reporter=json \
+            --coverage.reporter=json-summary \
+            --reporter=default \
+            --reporter=json \
+            "--outputFile.json=$CI_TEST_RESULTS_DIR/all-tests.json"
+
+      - name: Verify test result completeness and coverage
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const assert = require("node:assert/strict");
+
+          const root = process.env.CI_TEST_RESULTS_DIR;
+          const sourceRoot = process.env.COVERAGE_SOURCE_ROOT || process.cwd();
+
+          function read(name) {
+              return JSON.parse(
+                  fs.readFileSync(path.join(root, name), "utf8")
+                      .replace(/^\uFEFF/, "")
+              );
+          }
+
+          function validate() {
+              assert.ok(root, "Missing results directory");
+
+              const tests = read("all-tests.json");
+
+              assert.equal(tests.success, true);
+              assert.equal(tests.numTotalTests, 3051);
+              assert.equal(tests.numPassedTests, 3051);
+              assert.equal(tests.numFailedTests, 0);
+              assert.equal(tests.numPendingTests, 0);
+              assert.equal(tests.numTodoTests, 0);
+
+              assert.ok(
+                  Number.isSafeInteger(tests.numTotalTestSuites) &&
+                  tests.numTotalTestSuites > 0
+              );
+
+              assert.equal(
+                  tests.numPassedTestSuites,
+                  tests.numTotalTestSuites
+              );
+
+              assert.equal(tests.numFailedTestSuites, 0);
+              assert.ok(Array.isArray(tests.testResults));
+              assert.equal(tests.testResults.length, 121);
+
+              const expected = {
+                  unit: { files: 40, tests: 2158 },
+                  integration: { files: 79, tests: 881 },
+                  smoke: { files: 2, tests: 12 }
+              };
+
+              const groups = {
+                  unit: { files: 0, tests: 0 },
+                  integration: { files: 0, tests: 0 },
+                  smoke: { files: 0, tests: 0 }
+              };
+
+              const seen = new Set();
+
+              for (const file of tests.testResults) {
+                  assert.equal(typeof file.name, "string");
+
+                  const name = path.relative(
+                      sourceRoot, file.name
+                  ).replace(/\\/g, "/");
+
+                  const match = name.match(
+                      /^tests\/(unit|integration|smoke)\//
+                  );
+
+                  assert.ok(match);
+                  assert.ok(!seen.has(name));
+
+                  seen.add(name);
+
+                  assert.equal(file.status, "passed");
+                  assert.ok(Array.isArray(file.assertionResults));
+
+                  groups[match[1]].files++;
+
+                  for (const test of file.assertionResults) {
+                      assert.equal(test.status, "passed");
+                      groups[match[1]].tests++;
+                  }
+              }
+
+              assert.equal(seen.size, 121);
+              assert.ok(seen.has("tests/unit/config/deployment-migration-runner.unit.test.ts"));
+              const migrationResult = tests.testResults.find(file => path.relative(sourceRoot, file.name).replace(/\\/g, "/") === "tests/unit/config/deployment-migration-runner.unit.test.ts");
+              assert.ok(migrationResult);
+              assert.equal(migrationResult.assertionResults.length, 17);
+              console.log("Migration advisory lock tests: 17/17 PASS");
+
+              for (const [name, group] of Object.entries(groups)) {
+                  assert.deepEqual(group, expected[name]);
+
+                  console.log(
+                      name + ": " + group.tests + "/" +
+                      expected[name].tests + " tests, " +
+                      group.files + "/" +
+                      expected[name].files + " files"
+                  );
+              }
+
+              console.log("Total passed tests: 3051/3051");
+              console.log("Unique test files: 121/121");
+              console.log("Passed suites:", tests.numPassedTestSuites);
+
+              const summary = read("coverage/coverage-summary.json");
+              const coverage = read("coverage/coverage-final.json");
+
+              for (const metric of [
+                  "statements", "branches", "functions", "lines"
+              ]) {
+                  const item = summary.total[metric];
+
+                  assert.ok(item);
+                  assert.ok(Number.isSafeInteger(item.total));
+                  assert.ok(Number.isSafeInteger(item.covered));
+                  assert.ok(item.total > 0);
+                  assert.ok(item.covered > 0);
+                  assert.ok(item.covered <= item.total);
+                  assert.ok(Number.isFinite(item.pct));
+                  assert.ok(item.pct >= 0 && item.pct <= 100);
+
+                  const calculated = item.covered / item.total * 100;
+
+                  assert.ok(
+                      Math.abs(item.pct - calculated) < 0.011,
+                      "Inconsistent coverage percentage"
+                  );
+
+                  console.log(
+                      metric + ": " + item.pct + "% (" +
+                      item.covered + "/" + item.total + ")"
+                  );
+              }
+
+              const sources = new Set();
+              let coveredFiles = 0;
+              let appStatements = 0;
+
+              for (const [filename, file] of Object.entries(coverage)) {
+                  const name = path.relative(
+                      sourceRoot, filename
+                  ).replace(/\\/g, "/");
+
+                  assert.ok(/^src\/.*\.ts$/.test(name));
+                  assert.ok(!name.startsWith("src/migrations/"));
+                  assert.notEqual(name, "src/server.ts");
+                  assert.ok(!name.endsWith(".d.ts"));
+                  assert.ok(!sources.has(name));
+
+                  sources.add(name);
+
+                  assert.ok(file.s && typeof file.s === "object");
+
+                  const counts = Object.values(file.s);
+
+                  assert.ok(counts.every(
+                      n => Number.isSafeInteger(n) && n >= 0
+                  ));
+
+                  const covered = counts.filter(n => n > 0).length;
+
+                  if (covered > 0) coveredFiles++;
+
+                  if (name === "src/app.ts") {
+                      appStatements = covered;
+                  }
+              }
+
+              assert.equal(sources.size, 130);
+              assert.ok(sources.has("src/config/deployment-migration-runner.ts"));
+              const migrationCoverage = Object.entries(coverage).find(([filename]) => path.relative(sourceRoot, filename).replace(/\\/g, "/") === "src/config/deployment-migration-runner.ts");
+              assert.ok(migrationCoverage);
+              assert.ok(Object.values(migrationCoverage[1].s).some(n => n > 0));
+              console.log("Migration runner coverage: PASS");
+              assert.ok(appStatements > 0);
+
+              console.log("Unique TypeScript files:", sources.size);
+              console.log("Covered source files:", coveredFiles);
+              console.log("Uncovered source files:", sources.size - coveredFiles);
+              console.log("Compiled dist entries: 0");
+              console.log("Unexpected entries: 0");
+              console.log("Duplicate source entries: 0");
+              console.log("Coverage percentage threshold: none");
+              console.log("Full coverage validation: PASS");
+          }
+
+          try {
+              validate();
+          } catch (error) {
+              console.error(
+                  "Test or coverage validation failed:",
+                  error.code ?? error.name
+              );
+
+              process.exitCode = 1;
+          }
+          NODE
+
+      - name: Verify final test database state
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+
+          node --input-type=commonjs <<'NODE'
+          const assert = require("node:assert/strict");
+          const fs = require("node:fs");
+          const mysql = require("mysql2/promise");
+
+          function verifySchemaTables(tables) {
+            const expected = [
+              "ai_global_daily_usage",
+              "ai_hobby_analysis_cache",
+              "ai_hobby_data_revisions",
+              "ai_request_locks",
+              "ai_user_daily_usage",
+              "comments",
+              "hobbies",
+              "hobby_records",
+              "idempotency_records",
+              "migrations",
+              "posts",
+              "rate_limit_counters",
+              "refresh_tokens",
+              "stamps",
+              "user_hobbies",
+              "users"
+            ].sort();
+
+            assert.ok(Array.isArray(tables), "SCHEMA_INVALID_RESULT");
+
+            const actual = tables.map(row => row.tableName);
+
+            assert.ok(
+              actual.every(name =>
+                typeof name === "string" &&
+                /^[a-z0-9_]{1,64}$/.test(name)
+              ),
+              "SCHEMA_INVALID_TABLE_NAME"
+            );
+
+            const unique = new Set(actual);
+
+            const missing = expected.filter(name => !unique.has(name));
+            const unexpected = actual.filter(name => !expected.includes(name));
+
+            console.log("Expected table count: " + expected.length);
+            console.log("Observed table count: " + actual.length);
+            console.log("Missing tables: " + (missing.join(", ") || "none"));
+            console.log("Unexpected tables: " + (unexpected.join(", ") || "none"));
+
+            assert.equal(unique.size, actual.length, "SCHEMA_DUPLICATE_TABLE");
+            assert.equal(missing.length, 0, "SCHEMA_MISSING_TABLE");
+            assert.equal(unexpected.length, 0, "SCHEMA_UNEXPECTED_TABLE");
+            assert.deepEqual([...actual].sort(), expected, "SCHEMA_TABLE_SET_MISMATCH");
+
+            console.log("Exact database schema contract: PASS");
+          }
+
+          async function main() {
+            const env = process.env;
+
+            assert.equal(env.CI, "true", "FINAL_DB_CHECK_01");
+            assert.equal(env.NODE_ENV, "test", "FINAL_DB_CHECK_02");
+            assert.equal(env.TEST_DB_HOST, "127.0.0.1", "FINAL_DB_CHECK_03");
+            assert.equal(env.TEST_DB_PORT, "3306", "FINAL_DB_CHECK_04");
+            assert.equal(env.TEST_DB_DATABASE, "hobbystamp_test", "FINAL_DB_CHECK_05");
+            assert.equal(env.TEST_DB_USERNAME, "hobbystamp_test_user", "FINAL_DB_CHECK_06");
+
+            const connection = await mysql.createConnection({
+              host: env.TEST_DB_HOST,
+              port: Number(env.TEST_DB_PORT),
+              database: env.TEST_DB_DATABASE,
+              user: env.TEST_DB_USERNAME,
+              password: env.TEST_DB_PASSWORD,
+              connectTimeout: 3000,
+              ssl: {
+                ca: fs.readFileSync(env.TEST_DB_SSL_CA_PATH),
+                rejectUnauthorized: true,
+                minVersion: "TLSv1.2"
+              }
+            });
+
+            try {
+              const [identity] = await connection.query(
+                "SELECT DATABASE() AS databaseName, " +
+                "CURRENT_USER() AS accountName"
+              );
+
+              assert.equal(identity[0].databaseName, "hobbystamp_test", "FINAL_DB_CHECK_07");
+              assert.equal(identity[0].accountName, "hobbystamp_test_user@%", "FINAL_DB_CHECK_08");
+
+              const [cipher] = await connection.query(
+                "SHOW SESSION STATUS LIKE 'Ssl_cipher'"
+              );
+
+              assert.ok(cipher[0].Value, "FINAL_DB_CHECK_09");
+
+              const [migrations] = await connection.query(
+                "SELECT COUNT(*) AS total FROM migrations"
+              );
+
+              assert.equal(Number(migrations[0].total), 11, "FINAL_DB_CHECK_10");
+
+              const [tables] = await connection.query(
+                "SELECT TABLE_NAME AS tableName " +
+                "FROM information_schema.TABLES " +
+                "WHERE TABLE_SCHEMA = DATABASE() " +
+                "AND TABLE_TYPE = 'BASE TABLE'"
+              );
+
+              console.log("Observed table count: " + tables.length);
+              verifySchemaTables(tables);
+
+              let totalRows = 0;
+
+              for (const table of tables) {
+                if (table.tableName === "migrations") continue;
+
+                const [rows] = await connection.query(
+                  "SELECT COUNT(*) AS total FROM ??",
+                  [table.tableName]
+                );
+
+                totalRows += Number(rows[0].total);
+              }
+
+              console.log("Observed non-migration rows: " + totalRows);
+              assert.equal(totalRows, 0, "FINAL_DB_CHECK_12");
+
+              const [locks] = await connection.query(
+                "SELECT IS_FREE_LOCK(?) AS lockFree",
+                ["hobbystamp_test:lifecycle:v1"]
+              );
+
+              console.log("Observed lifecycle lock free: " + Number(locks[0].lockFree));
+              assert.equal(Number(locks[0].lockFree), 1, "FINAL_DB_CHECK_13");
+
+              console.log("Final database identity: PASS");
+              console.log("Final TLS connection: PASS");
+              console.log("Preserved migrations: 11/11");
+              console.log("Preserved tables: 15/15");
+              console.log("Remaining non-migration rows: 0");
+              console.log("Lifecycle lock released: PASS");
+            } finally {
+              await connection.end();
+            }
+          }
+
+          main().catch(error => {
+            if (
+              error.code === "ERR_ASSERTION" &&
+              /^(?:(?:MIGRATED_DB|FINAL_DB)_CHECK_[0-9]{2}|SCHEMA_[A-Z_]+)(?:\s|$)/.test(error.message)
+            ) {
+              console.error("Failed assertion: " + error.message.match(/^(?:(?:MIGRATED_DB|FINAL_DB)_CHECK_[0-9]{2}|SCHEMA_[A-Z_]+)/)[0]);
+            }
+            console.error(
+              "Final database verification failed: " +
+              (error.code || error.name || "UNKNOWN")
+            );
+            process.exitCode = 1;
+          });
+          NODE
+
+      - name: Remove isolated MySQL
+        timeout-minutes: 2
+        if: ${{ always() }}
+        run: |
+          set -euo pipefail
+
+          if docker container inspect hobbystamp-ci-mysql >/dev/null 2>&1; then
+            purpose="$(docker inspect \
+              --format '{{index .Config.Labels "hobbystamp.purpose"}}' \
+              hobbystamp-ci-mysql)"
+
+            if [[ "$purpose" != "backend-ci" ]]; then
+              echo "Refusing to remove an unexpected container."
+              exit 1
+            fi
+
+            docker rm --force --volumes hobbystamp-ci-mysql
+          fi
+
+
+      - name: Generate backend release artifact
+        id: backend_release
+        if: ${{ success() }}
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          umask 077
+
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(node --version)" = "v22.23.2"
+          test "$(npm --version)" = "10.9.8"
+
+          test -f dist/server.js
+          test -f scripts/package-release.py
+          test -f scripts/build-release.py
+
+          release_directory="$(mktemp -d "$RUNNER_TEMP/hobbystamp-backend-release.XXXXXXXX")"
+          chmod 700 "$release_directory"
+
+          release_id="${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          env -i \
+            PATH="$PATH" \
+            HOME="$HOME" \
+            LANG=C.UTF-8 \
+            LC_ALL=C.UTF-8 \
+            python3 -B scripts/build-release.py \
+              --backend "$PWD" \
+              --output-dir "$release_directory" \
+              --commit-sha "$GITHUB_SHA" \
+              --run-id "$GITHUB_RUN_ID" \
+              --run-attempt "$GITHUB_RUN_ATTEMPT" \
+              --node-version "$(node --version)" \
+              --npm-version "$(npm --version)" \
+              --git "$(command -v git)"
+
+          archive_name="backend-${release_id}.tar.gz"
+
+          test -s "$release_directory/$archive_name"
+          test -s "$release_directory/$archive_name.sha256"
+
+          printf 'release_id=%s\n' "$release_id" >> "$GITHUB_OUTPUT"
+          printf 'release_directory=%s\n' "$release_directory" >> "$GITHUB_OUTPUT"
+          printf 'archive_name=%s\n' "$archive_name" >> "$GITHUB_OUTPUT"
+
+          echo "Backend release generation: PASS"
+          echo "Release output isolated from repository: PASS"
+
+      - name: Verify backend release artifact
+        id: backend_release_verified
+        if: ${{ success() }}
+        timeout-minutes: 2
+        env:
+          RELEASE_ID: ${{ steps.backend_release.outputs.release_id }}
+          RELEASE_DIRECTORY: ${{ steps.backend_release.outputs.release_directory }}
+          ARCHIVE_NAME: ${{ steps.backend_release.outputs.archive_name }}
+        run: |
+          set -euo pipefail
+
+          : "${RELEASE_ID:?Missing release ID}"
+          : "${RELEASE_DIRECTORY:?Missing release directory}"
+          : "${ARCHIVE_NAME:?Missing archive name}"
+
+          case "$RELEASE_DIRECTORY" in
+            "$RUNNER_TEMP"/hobbystamp-backend-release.*) ;;
+            *) echo "Unexpected release directory"; exit 1 ;;
+          esac
+
+          test "$ARCHIVE_NAME" = "backend-${RELEASE_ID}.tar.gz"
+
+          python3 -B <<'PYTHON'
+          import datetime
+          import gzip
+          import hashlib
+          import json
+          import os
+          import re
+          import stat
+          import tarfile
+          from pathlib import Path
+
+          def require(condition, message):
+              if not condition:
+                  raise RuntimeError(message)
+
+          def sha256(data):
+              return hashlib.sha256(data).hexdigest()
+
+          def strict_json(raw):
+              def unique_keys(pairs):
+                  result = {}
+                  for key, value in pairs:
+                      require(key not in result, "Duplicate JSON key")
+                      result[key] = value
+                  return result
+              return json.loads(raw, object_pairs_hook=unique_keys)
+
+          directory = Path(os.environ["RELEASE_DIRECTORY"])
+          archive_name = os.environ["ARCHIVE_NAME"]
+
+          expected_release = (
+              os.environ["GITHUB_SHA"][:12]
+              + "-" + os.environ["GITHUB_RUN_ID"]
+              + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
+          )
+
+          require(
+              os.environ["RELEASE_ID"] == expected_release
+              and archive_name == f"backend-{expected_release}.tar.gz",
+              "Release identity mismatch",
+          )
+
+          require(
+              not directory.is_symlink()
+              and directory.resolve().parent
+              == Path(os.environ["RUNNER_TEMP"]).resolve(),
+              "Invalid artifact directory",
+          )
+
+          archive = directory / archive_name
+          checksum = directory / (archive_name + ".sha256")
+
+          require(
+              {item.name for item in directory.iterdir()}
+              == {archive.name, checksum.name},
+              "Unexpected artifact inventory",
+          )
+
+          for path in (archive, checksum):
+              require(
+                  stat.S_ISREG(path.lstat().st_mode)
+                  and not path.is_symlink(),
+                  "Unexpected artifact file type",
+              )
+
+          require(
+              0 < archive.stat().st_size <= 100 * 1024 * 1024,
+              "Archive size limit exceeded",
+          )
+
+          archive_hash = sha256(archive.read_bytes())
+
+          require(
+              checksum.read_bytes()
+              == f"{archive_hash}  {archive_name}\n".encode("ascii"),
+              "External checksum mismatch",
+          )
+
+          gzip_bytes = 0
+
+          with gzip.open(archive, "rb") as stream:
+              for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                  gzip_bytes += len(chunk)
+                  require(
+                      gzip_bytes <= 220 * 1024 * 1024,
+                      "Decompressed tar size limit exceeded",
+                  )
+
+          patterns = [
+              r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b",
+              r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----",
+              r"\bgsk_[A-Za-z0-9]{20,}\b",
+              r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b",
+              r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",
+              r"\bAIza[A-Za-z0-9_-]{35}\b",
+              r"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b",
+              r"(?i)\b(?:mysql|postgresql|postgres|mongodb(?:\+srv)?|redis|rediss)://[^/\s:@]+:[^/\s@]+@",
+              r"\bxox[baprs]-[A-Za-z0-9-]{15,}\b",
+              r"(?i)\bBearer[ \t]+[A-Za-z0-9._~-]{30,}",
+          ]
+
+          assignment = re.compile(
+              r"""(?ix)\b(DB_PASSWORD|TEST_DB_PASSWORD|JWT_SECRET|TEST_JWT_SECRET|GROQ_API_KEY|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|CLIENT_SECRET|API_KEY|ACCESS_TOKEN|REFRESH_TOKEN)["']?\s*[:=]\s*(["'`])([^"'`\r\n]{4,})\2"""
+          )
+
+          compiled_patterns = [
+              re.compile(pattern)
+              for pattern in patterns
+          ]
+
+          generated_credentials = [
+              os.environ.get(name, "")
+              for name in (
+                  "TEST_DB_PASSWORD",
+                  "TEST_JWT_SECRET",
+                  "MYSQL_ROOT_PASSWORD",
+                  "MYSQL_PASSWORD",
+              )
+          ]
+
+          require(
+              all(
+                  re.fullmatch(r"[0-9a-f]{64}", value)
+                  for value in generated_credentials
+              ),
+              "Missing generated test credential baseline",
+          )
+
+          forbidden = {
+              "src", "tests", "test", "__tests__",
+              "node_modules", "coverage", "fixtures",
+              "mocks", "credentials", "secrets",
+              "certificates", "private",
+              "id_rsa", "id_ed25519",
+              "credentials.json", "secrets.json",
+          }
+
+          allowed_root = {
+              "package.json",
+              "package-lock.json",
+              "release-manifest.json",
+          }
+
+          contents = {}
+          folded_names = set()
+          total_bytes = 0
+          manifest = None
+          package = None
+          lock = None
+
+          with tarfile.open(archive, "r:gz") as bundle:
+              for member in bundle:
+                  name = member.name
+                  parts = name.split("/")
+
+                  require(
+                      len(contents) < 10000,
+                      "Archive member limit exceeded",
+                  )
+
+                  require(
+                      member.isfile()
+                      and not member.issparse()
+                      and member.size >= 0,
+                      "Invalid archive member type",
+                  )
+
+                  require(
+                      member.uid == 0
+                      and member.gid == 0
+                      and member.mode == 0o644
+                      and member.mtime == 0
+                      and member.uname == ""
+                      and member.gname == "",
+                      "Unexpected archive metadata",
+                  )
+
+                  require(
+                      all(
+                          re.fullmatch(
+                              r"[A-Za-z0-9_][A-Za-z0-9_.-]*",
+                              part,
+                          )
+                          and not part.endswith(".")
+                          and part.lower() not in forbidden
+                          and not part.lower().endswith(
+                              (".test.js", ".spec.js")
+                          )
+                          for part in parts
+                      ),
+                      "Unsafe archive path",
+                  )
+
+                  require(
+                      name in allowed_root
+                      or (
+                          name.startswith("dist/")
+                          and Path(name).suffix.lower()
+                          in {".js", ".cjs", ".mjs", ".json"}
+                      ),
+                      "Unexpected archive file",
+                  )
+
+                  require(
+                      name.casefold() not in folded_names,
+                      "Duplicate archive path",
+                  )
+
+                  folded_names.add(name.casefold())
+                  total_bytes += member.size
+
+                  require(
+                      total_bytes <= 200 * 1024 * 1024,
+                      "Archive content limit exceeded",
+                  )
+
+                  with bundle.extractfile(member) as handle:
+                      raw = handle.read()
+
+                  require(
+                      len(raw) == member.size,
+                      "Archive member size mismatch",
+                  )
+
+                  text = raw.decode("utf-8", errors="strict")
+
+                  require(
+                      not any(
+                          pattern.search(text)
+                          for pattern in compiled_patterns
+                      )
+                      and not assignment.search(text),
+                      "Potential sensitive content detected",
+                  )
+
+                  require(
+                      not any(
+                          value in text
+                          for value in generated_credentials
+                      ),
+                      "Generated test credential detected",
+                  )
+
+                  contents[name] = {
+                      "size": len(raw),
+                      "sha256": sha256(raw),
+                  }
+
+                  if name == "release-manifest.json":
+                      manifest = strict_json(raw)
+                  elif name == "package.json":
+                      package = strict_json(raw)
+                  elif name == "package-lock.json":
+                      lock = strict_json(raw)
+
+          require(
+              allowed_root.issubset(contents)
+              and "dist/server.js" in contents,
+              "Required artifact files missing",
+          )
+
+          require(
+              isinstance(manifest, dict)
+              and set(manifest) == {
+                  "schemaVersion", "releaseId", "commitSha",
+                  "runId", "runAttempt", "builtAt",
+                  "nodeVersion", "npmVersion",
+                  "migrationCount", "lockfileSha256", "files",
+              },
+              "Manifest schema mismatch",
+          )
+
+          require(
+              type(manifest["schemaVersion"]) is int
+              and manifest["schemaVersion"] == 1
+              and manifest["releaseId"] == expected_release
+              and manifest["commitSha"] == os.environ["GITHUB_SHA"]
+              and manifest["runId"] == os.environ["GITHUB_RUN_ID"]
+              and manifest["runAttempt"] == os.environ["GITHUB_RUN_ATTEMPT"]
+              and manifest["nodeVersion"] == "v22.23.2"
+              and manifest["npmVersion"] == "10.9.8",
+              "Manifest identity mismatch",
+          )
+
+          built_at = datetime.datetime.fromisoformat(
+              manifest["builtAt"]
+          )
+
+          require(
+              built_at.utcoffset() == datetime.timedelta(0),
+              "Manifest timestamp is not UTC",
+          )
+
+          require(
+              isinstance(package, dict)
+              and isinstance(lock, dict)
+              and lock.get("lockfileVersion") == 3,
+              "Invalid dependency manifest",
+          )
+
+          lock_root = lock.get("packages", {}).get("")
+
+          require(
+              isinstance(lock_root, dict),
+              "Missing lockfile root package",
+          )
+
+          for field in (
+              "name", "version", "dependencies",
+              "devDependencies", "optionalDependencies",
+              "peerDependencies",
+          ):
+              require(
+                  package.get(field, {}) == lock_root.get(field, {}),
+                  "Dependency manifest mismatch",
+              )
+
+          contents.pop("release-manifest.json")
+
+          entries = manifest["files"]
+
+          require(
+              isinstance(entries, list)
+              and len(entries) == len(contents),
+              "Manifest inventory count mismatch",
+          )
+
+          require(
+              all(
+                  isinstance(entry, dict)
+                  and set(entry) == {"path", "size", "sha256"}
+                  and isinstance(entry["path"], str)
+                  and type(entry["size"]) is int
+                  and entry["size"] >= 0
+                  and isinstance(entry["sha256"], str)
+                  and re.fullmatch(
+                      r"[0-9a-f]{64}", entry["sha256"]
+                  )
+                  for entry in entries
+              ),
+              "Invalid manifest entry",
+          )
+
+          paths = [entry["path"] for entry in entries]
+
+          require(
+              len(set(paths)) == len(entries)
+              and set(paths) == set(contents),
+              "Manifest inventory mismatch",
+          )
+
+          for entry in entries:
+              require(
+                  contents[entry["path"]] == {
+                      "size": entry["size"],
+                      "sha256": entry["sha256"],
+                  },
+                  "Manifest member verification failed",
+              )
+
+          require(
+              manifest["lockfileSha256"]
+              == contents["package-lock.json"]["sha256"],
+              "Lockfile checksum mismatch",
+          )
+
+          migrations = [
+              name for name in contents
+              if name.startswith("dist/migrations/")
+              and name.endswith(".js")
+          ]
+
+          require(
+              len(migrations) == 11
+              and manifest["migrationCount"] == 11,
+              "Migration count mismatch",
+          )
+
+          require(
+              sum(
+                  name.endswith("/migration-data-source.js")
+                  for name in contents
+              ) == 1,
+              "Migration data source missing",
+          )
+
+          print("Release ID:", expected_release)
+          print("Archive SHA256:", archive_hash)
+          print("Archive bytes:", archive.stat().st_size)
+          print("Archive entries:", len(contents) + 1)
+          print("Uncompressed content bytes:", total_bytes)
+          print("Verified member hashes:", len(contents))
+          print("Compiled migrations:", len(migrations))
+          print("Gzip integrity: PASS")
+          print("Archive metadata: PASS")
+          print("Manifest UTC timestamp: PASS")
+          print("Dependency manifest: PASS")
+          print("Secret pattern categories: 11")
+          print("Generated credential comparison: PASS")
+          print("Potential secret findings: 0")
+          print("Manifest integrity: PASS")
+          print("Independent artifact verification: PASS")
+          PYTHON
+
+          (
+            cd "$RELEASE_DIRECTORY"
+            sha256sum --strict --check "$ARCHIVE_NAME.sha256"
+          )
+
+          printf 'verified=true\n' >> "$GITHUB_OUTPUT"
+
+          echo "Backend release security gate: PASS"
+
+
+      - name: Upload verified backend release artifact
+        id: backend_artifact_upload
+        if: ${{ success() && steps.backend_release_verified.outputs.verified == 'true' }}
+        timeout-minutes: 3
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: backend-${{ steps.backend_release.outputs.release_id }}
+          path: |
+            ${{ steps.backend_release.outputs.release_directory }}/${{ steps.backend_release.outputs.archive_name }}
+            ${{ steps.backend_release.outputs.release_directory }}/${{ steps.backend_release.outputs.archive_name }}.sha256
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+          overwrite: false
+          include-hidden-files: false
+
+      - name: Verify backend artifact upload result
+        id: backend_artifact_verified
+        if: ${{ success() }}
+        timeout-minutes: 1
+        env:
+          RELEASE_ID: ${{ steps.backend_release.outputs.release_id }}
+          RELEASE_DIRECTORY: ${{ steps.backend_release.outputs.release_directory }}
+          ARCHIVE_NAME: ${{ steps.backend_release.outputs.archive_name }}
+          RELEASE_VERIFIED: ${{ steps.backend_release_verified.outputs.verified }}
+          ARTIFACT_ID: ${{ steps.backend_artifact_upload.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.backend_artifact_upload.outputs.artifact-digest }}
+        run: |
+          set -euo pipefail
+
+          test "$RELEASE_VERIFIED" = "true"
+          test "$RELEASE_ID" = "${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          test "$ARCHIVE_NAME" = "backend-${RELEASE_ID}.tar.gz"
+
+          case "$RELEASE_DIRECTORY" in
+            "$RUNNER_TEMP"/hobbystamp-backend-release.*) ;;
+            *) echo "Unexpected release directory"; exit 1 ;;
+          esac
+
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$ARTIFACT_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+
+          test -s "$RELEASE_DIRECTORY/$ARCHIVE_NAME"
+          test -s "$RELEASE_DIRECTORY/$ARCHIVE_NAME.sha256"
+
+          (
+            cd "$RELEASE_DIRECTORY"
+            sha256sum --strict --check "$ARCHIVE_NAME.sha256"
+          )
+
+          echo "Release ID: $RELEASE_ID"
+          echo "Artifact ID: $ARTIFACT_ID"
+          echo "GitHub artifact digest: $ARTIFACT_DIGEST"
+          echo "Artifact retention requested: 30 days"
+          echo "Local release checksum after upload: PASS"
+          echo "Artifact upload metadata verification: PASS"
+
+          archive_sha256="$(sha256sum -- "$RELEASE_DIRECTORY/$ARCHIVE_NAME")"
+          archive_sha256="${archive_sha256%% *}"
+          [[ "$archive_sha256" =~ ^[0-9a-f]{64}$ ]]
+
+          printf 'release_id=%s\nartifact_id=%s\nartifact_digest=%s\narchive_sha256=%s\n' \
+            "$RELEASE_ID" "$ARTIFACT_ID" "$ARTIFACT_DIGEST" "$archive_sha256" >> "$GITHUB_OUTPUT"
+          echo "Production deployment performed: NO"
+
+  cd:
+    name: Call Backend Production CD
+    needs: ci
+    if: ${{ success() && github.run_attempt == '1' && needs.ci.result == 'success' && github.repository_id == '1236020737' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.BACKEND_DEPLOY_ENABLED == 'true' && needs.ci.outputs.release_id != '' && needs.ci.outputs.artifact_id != '' && needs.ci.outputs.artifact_digest != '' && needs.ci.outputs.archive_sha256 != '' }}
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/backend-cd.yml
+    with:
+      release_id: ${{ needs.ci.outputs.release_id }}
+      artifact_id: ${{ needs.ci.outputs.artifact_id }}
+      artifact_digest: ${{ needs.ci.outputs.artifact_digest }}
+      archive_sha256: ${{ needs.ci.outputs.archive_sha256 }}

@@ -1,3 +1,7 @@
+import type { EntityManager } from "typeorm";
+import { AppError } from "../errors/AppError";
+import { ErrorCode } from "../errors/ErrorCode";
+
 import { AppDataSource } from "../config/data-source";
 import { Post } from "../entities/post.entity";
 import { User } from "../entities/user.entity";
@@ -82,7 +86,7 @@ export const getPost = async (postId: number) => {
   });
 
   if (!post) {
-    throw new Error("POST_NOT_FOUND");
+    throw new AppError(404, ErrorCode.POST_NOT_FOUND, "게시글을 찾을 수 없습니다.");
   }
 
   const commentCount = await commentRepository.count({
@@ -107,13 +111,19 @@ export const createPost = async (
   hobbyId: number,
   title: string,
   content: string,
+  transactionManager?: EntityManager,
 ) => {
+  const operation = async (manager: EntityManager) => {
+    const userRepository = manager.getRepository(User);
+    const hobbyRepository = manager.getRepository(Hobby);
+    const postRepository = manager.getRepository(Post);
+
   const user = await userRepository.findOne({
     where: { id: userId },
   });
 
   if (!user) {
-    throw new Error("USER_NOT_FOUND");
+    throw new AppError(404, ErrorCode.USER_NOT_FOUND, "사용자를 찾을 수 없습니다.");
   }
 
   const hobby = await hobbyRepository.findOne({
@@ -121,7 +131,7 @@ export const createPost = async (
   });
 
   if (!hobby) {
-    throw new Error("HOBBY_NOT_FOUND");
+    throw new AppError(404, ErrorCode.HOBBY_NOT_FOUND, "취미를 찾을 수 없습니다.");
   }
 
   const post = postRepository.create({
@@ -135,6 +145,17 @@ export const createPost = async (
   const savedPost = await postRepository.save(post);
 
   return toPostResponse(savedPost);
+  };
+
+  if (transactionManager) {
+    if (!transactionManager.queryRunner?.isTransactionActive) {
+      throw new Error("An active transaction is required.");
+    }
+
+    return operation(transactionManager);
+  }
+
+  return AppDataSource.transaction(operation);
 };
 
 // ========================================
@@ -146,9 +167,15 @@ export const updatePost = async (
   title: string,
   content: string,
   hobbyId: number,
+  transactionManager?: EntityManager,
 ) => {
+  const operation = async (manager: EntityManager) => {
+    const postRepository = manager.getRepository(Post);
+    const hobbyRepository = manager.getRepository(Hobby);
+
   const post = await postRepository.findOne({
     where: { id: postId },
+    lock: { mode: "pessimistic_write" },
 
     relations: {
       user: true,
@@ -157,12 +184,12 @@ export const updatePost = async (
   });
 
   if (!post) {
-    throw new Error("POST_NOT_FOUND");
+    throw new AppError(404, ErrorCode.POST_NOT_FOUND, "게시글을 찾을 수 없습니다.");
   }
 
   // 게시글 작성자만 수정 가능
   if (post.user.id !== userId) {
-    throw new Error("FORBIDDEN");
+    throw new AppError(403, ErrorCode.FORBIDDEN, "해당 작업에 대한 권한이 없습니다.");
   }
 
   const hobby = await hobbyRepository.findOne({
@@ -170,7 +197,7 @@ export const updatePost = async (
   });
 
   if (!hobby) {
-    throw new Error("HOBBY_NOT_FOUND");
+    throw new AppError(404, ErrorCode.HOBBY_NOT_FOUND, "취미를 찾을 수 없습니다.");
   }
 
   post.title = title;
@@ -179,18 +206,53 @@ export const updatePost = async (
 
   // 게시글 내용이 수정되면 기존 AI 요약은 무효화
   post.aiSummary = null;
+  post.aiSummarySourceHash = null;
+  post.aiSummaryCacheHash = null;
+  post.aiSummaryModel = null;
+  post.aiSummaryGeneratedAt = null;
+  post.aiSummaryExpiresAt = null;
 
   const savedPost = await postRepository.save(post);
 
-  return toPostResponse(savedPost);
+  const response = toPostResponse(savedPost);
+
+  const {
+    aiSummarySourceHash,
+    aiSummaryCacheHash,
+    aiSummaryModel,
+    aiSummaryGeneratedAt,
+    aiSummaryExpiresAt,
+    ...publicResponse
+  } = response;
+
+  return publicResponse;
+  };
+
+  if (transactionManager) {
+    if (!transactionManager.queryRunner?.isTransactionActive) {
+      throw new Error("An active transaction is required.");
+    }
+
+    return operation(transactionManager);
+  }
+
+  return AppDataSource.transaction(operation);
 };
 
 // ========================================
 // 게시글 삭제
 // ========================================
-export const deletePost = async (userId: number, postId: number) => {
+export const deletePost = async (
+  userId: number,
+  postId: number,
+  transactionManager?: EntityManager,
+) => {
+  const operation = async (manager: EntityManager) => {
+    const postRepository = manager.getRepository(Post);
+
   const post = await postRepository.findOne({
     where: { id: postId },
+    lock: { mode: "pessimistic_write" },
 
     relations: {
       user: true,
@@ -198,13 +260,24 @@ export const deletePost = async (userId: number, postId: number) => {
   });
 
   if (!post) {
-    throw new Error("POST_NOT_FOUND");
+    throw new AppError(404, ErrorCode.POST_NOT_FOUND, "게시글을 찾을 수 없습니다.");
   }
 
   // 게시글 작성자만 삭제 가능
   if (post.user.id !== userId) {
-    throw new Error("FORBIDDEN");
+    throw new AppError(403, ErrorCode.FORBIDDEN, "해당 작업에 대한 권한이 없습니다.");
   }
 
   await postRepository.remove(post);
+  };
+
+  if (transactionManager) {
+    if (!transactionManager.queryRunner?.isTransactionActive) {
+      throw new Error("An active transaction is required.");
+    }
+
+    return operation(transactionManager);
+  }
+
+  return AppDataSource.transaction(operation);
 };

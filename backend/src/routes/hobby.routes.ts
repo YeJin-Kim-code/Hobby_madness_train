@@ -8,6 +8,10 @@ import {
 
 import { authenticate } from "../middlewares/auth.middleware";
 
+import { validateRequest } from "../middlewares/validation.middleware";
+
+import { hobbyPinParamsSchema } from "../schemas/hobby.schema";
+
 const router = Router();
 
 /*
@@ -17,8 +21,24 @@ const router = Router();
 
 router.get("/", authenticate, getHobbies);
 
-router.post("/:id/pin", authenticate, pinHobby);
+// 관심 취미 등록
+router.post(
+  "/:id/pin",
+  authenticate,
+  validateRequest({
+    params: hobbyPinParamsSchema,
+  }),
+  pinHobby,
+);
 
-router.delete("/:id/pin", authenticate, unpinHobby);
+// 관심 취미 해제
+router.delete(
+  "/:id/pin",
+  authenticate,
+  validateRequest({
+    params: hobbyPinParamsSchema,
+  }),
+  unpinHobby,
+);
 
 export default router;

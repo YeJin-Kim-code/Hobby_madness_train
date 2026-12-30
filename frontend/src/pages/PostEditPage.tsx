@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useRef,
   useState,
 } from "react";
 
@@ -18,7 +19,12 @@ import {
   updatePost,
 } from "../api/post";
 
+import { useIdempotentMutation } from "../hooks/useIdempotentMutation";
+import { getMutationErrorMessage } from "../api/mutationError";
+
 function PostEditPage() {
+  const postMutation = useIdempotentMutation();
+  const inFlight = useRef(false);
   const navigate =
     useNavigate();
 
@@ -27,6 +33,9 @@ function PostEditPage() {
 
   const numericPostId =
     Number(postId);
+
+  const invalidPostId =
+    !postId || Number.isNaN(numericPostId);
 
   // ========================================
   // 취미
@@ -87,24 +96,17 @@ function PostEditPage() {
   // ========================================
 
   useEffect(() => {
-    if (
-      !postId ||
-      Number.isNaN(
-        numericPostId,
-      )
-    ) {
-      setError(
-        "잘못된 게시글입니다.",
-      );
-
-      setLoading(false);
-
+    if (invalidPostId) {
       return;
     }
+
+    let active = true;
 
     const fetchData =
       async () => {
         try {
+          if (!active) return;
+
           setLoading(true);
 
           const [
@@ -118,6 +120,10 @@ function PostEditPage() {
 
               getHobbies(),
             ]);
+
+          if (!active) return;
+
+          setError("");
 
           setHobbies(
             hobbyData,
@@ -140,23 +146,26 @@ function PostEditPage() {
           setContent(
             postData.content,
           );
-        } catch (error) {
-          console.error(
-            "게시글 수정 데이터 조회 실패:",
-            error,
-          );
+        } catch {
+          if (!active) return;
 
           setError(
             "게시글 정보를 불러오지 못했습니다.",
           );
         } finally {
-          setLoading(false);
+          if (active) {
+            setLoading(false);
+          }
         }
       };
 
-    fetchData();
+    void fetchData();
+
+    return () => {
+      active = false;
+    };
   }, [
-    postId,
+    invalidPostId,
     numericPostId,
   ]);
 
@@ -169,6 +178,16 @@ function PostEditPage() {
       event: React.FormEvent<HTMLFormElement>,
     ) => {
       event.preventDefault();
+
+      if (
+        inFlight.current ||
+        postMutation.isSubmitting ||
+        loading ||
+        !Number.isSafeInteger(numericPostId) ||
+        numericPostId <= 0
+      ) {
+        return;
+      }
 
       const numericHobbyId =
         Number(hobbyId);
@@ -192,21 +211,36 @@ function PostEditPage() {
       }
 
       try {
+        inFlight.current = true;
         setSaving(true);
 
         setError("");
 
-        await updatePost(
-          numericPostId,
+        await postMutation.submit(
+          "POST_UPDATE",
           {
-            hobbyId:
-              numericHobbyId,
+            postId: numericPostId,
+            hobbyId: numericHobbyId,
+            title: trimmedTitle,
+            content: trimmedContent,
+          },
+          (key, snapshot) => {
+            const data = snapshot as unknown as {
+              postId: number;
+              hobbyId: number;
+              title: string;
+              content: string;
+            };
 
-            title:
-              trimmedTitle,
-
-            content:
-              trimmedContent,
+            return updatePost(
+              data.postId,
+              {
+                hobbyId: data.hobbyId,
+                title: data.title,
+                content: data.content,
+              },
+              key,
+            );
           },
         );
 
@@ -217,18 +251,22 @@ function PostEditPage() {
           `/posts/${numericPostId}/comments`,
         );
       } catch (error) {
-        console.error(
-          "게시글 수정 실패:",
-          error,
-        );
-
-        setError(
-          "게시글 수정에 실패했습니다.",
-        );
+        setError(getMutationErrorMessage(error));
       } finally {
+        inFlight.current = false;
         setSaving(false);
       }
     };
+
+  if (invalidPostId) {
+    return (
+      <main className="min-h-screen bg-orange-50 px-4 py-10">
+        <p className="text-center text-red-500">
+          {"\uC798\uBABB\uB41C \uAC8C\uC2DC\uAE00\uC785\uB2C8\uB2E4."}
+        </p>
+      </main>
+    );
+  }
 
   if (loading) {
     return (
@@ -279,6 +317,7 @@ function PostEditPage() {
 
             <select
               id="hobby"
+              disabled={saving || postMutation.isSubmitting}
               value={hobbyId}
               onChange={(
                 event,
@@ -322,6 +361,7 @@ function PostEditPage() {
 
             <input
               id="title"
+              disabled={saving || postMutation.isSubmitting}
               value={title}
               onChange={(
                 event,
@@ -348,6 +388,7 @@ function PostEditPage() {
 
             <textarea
               id="content"
+              disabled={saving || postMutation.isSubmitting}
               value={content}
               onChange={(
                 event,
@@ -372,6 +413,7 @@ function PostEditPage() {
 
             <button
               type="button"
+              disabled={saving || postMutation.isSubmitting}
               onClick={() =>
                 navigate(
                   `/posts/${numericPostId}/comments`,
@@ -384,9 +426,7 @@ function PostEditPage() {
 
             <button
               type="submit"
-              disabled={
-                saving
-              }
+              disabled={saving || postMutation.isSubmitting}
               className="rounded-xl bg-orange-500 px-5 py-3 font-semibold text-white hover:bg-orange-600 disabled:bg-gray-300"
             >
               {saving

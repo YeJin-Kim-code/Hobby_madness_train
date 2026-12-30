@@ -1,0 +1,614 @@
+name: Backend Production Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: 'Type ROLLBACK to request the previous known-good release'
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  rollback:
+    name: Backend Production Rollback
+    if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && vars.BACKEND_DEPLOY_ENABLED == 'true' && inputs.confirmation == 'ROLLBACK' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    concurrency:
+      group: hobbystamp-backend-production
+      cancel-in-progress: false
+    environment: backend-production
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Guard and execute manual rollback
+        id: rollback_operation
+        timeout-minutes: 80
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          BACKEND_INSTANCE_ID: ${{ vars.BACKEND_INSTANCE_ID }}
+          DEPLOY_ENABLED: ${{ vars.BACKEND_DEPLOY_ENABLED }}
+          ROLLBACK_CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          python3 -B <<'ROLLBACK_PY'
+          import datetime, json, re, os, pathlib, subprocess, tempfile, urllib.parse, urllib.request, time
+          class MainRefNoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          def verify_current_main(token):
+              e = os.environ
+              sha = e.get("GITHUB_SHA", "")
+              if not (e.get("GITHUB_REPOSITORY") == "YeJin-Kim-code/Hobby_madness_train"
+                      and e.get("GITHUB_REPOSITORY_ID") == "1236020737"
+                      and e.get("GITHUB_REF") == "refs/heads/main"
+                      and e.get("GITHUB_EVENT_NAME") in ("push", "workflow_dispatch")
+                      and e.get("DEPLOY_ENABLED") == "true"
+                      and e.get("GITHUB_RUN_ATTEMPT") == "1"
+                      and re.fullmatch(r"[a-f0-9]{40}", sha)
+                      and isinstance(token, str) and token.strip()):
+                  raise RuntimeError("Main freshness context rejected")
+              url = "https://api.github.com/repos/YeJin-Kim-code/Hobby_madness_train/git/ref/heads/main"
+              req = urllib.request.Request(url, method="GET", headers={
+                  "Authorization": "Bearer " + token,
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "Cache-Control": "no-cache",
+              })
+              try:
+                  opener = urllib.request.build_opener(MainRefNoRedirect())
+                  with opener.open(req, timeout=15) as response:
+                      if response.status != 200:
+                          raise ValueError("Unexpected status")
+                      raw = response.read(65537)
+                  if len(raw) > 65536:
+                      raise ValueError("Oversized response")
+                  data = json.loads(raw)
+                  obj = data["object"]
+                  if (data["ref"] != "refs/heads/main" or obj["type"] != "commit"
+                          or not re.fullmatch(r"[a-f0-9]{40}", obj["sha"])
+                          or obj["sha"] != sha):
+                      raise ValueError("Stale or invalid main")
+              except Exception:
+                  raise RuntimeError("Latest main verification failed; dispatch blocked") from None
+              print("LATEST_MAIN_SHA=PASS", flush=True)
+
+          ROLLBACK_DISPATCH_ENABLED = False
+
+
+          EXPECTED_ACCOUNT = "719535286551"
+
+          EXPECTED_ROLE = "HobbyStampBackendDeployRole"
+
+          EXPECTED_REGION = "ap-northeast-2"
+
+          EXPECTED_INSTANCE = "i-0ee900f3c776318eb"
+
+          SSM_DOCUMENT = "HobbyStampBackendDeploy"
+
+          SSM_DOCUMENT_VERSION = "1"
+
+          SSM_DOCUMENT_SHA256 = "e312b37447d7db34aa89af206c41b6b3e6a2c093df08e3e40d56d84456da5d43"
+
+          SSM_ENDPOINT = "https://ssm.ap-northeast-2.amazonaws.com"
+
+          SSM_WAIT_SECONDS = 3900
+
+          SSM_PLUGIN = "guardedBackendOperation"
+
+          def require(condition, name):
+              if not condition:
+                  raise RuntimeError(name)
+              print(f"{name}: PASS", flush=True)
+
+          def aws_json(args, env):
+              result = subprocess.run(
+                  ["aws", "--no-cli-pager", "--region",
+                   EXPECTED_REGION, *args, "--output", "json"],
+                  env=env,
+                  capture_output=True,
+                  text=True,
+                  timeout=45,
+                  check=False,
+              )
+              if result.returncode != 0:
+                  raise RuntimeError(
+                      f"AWS API failed: {args[0]}/{args[1]}"
+                  )
+              return json.loads(result.stdout)
+
+          def mask(value):
+              if not isinstance(value, str) or not value:
+                  raise RuntimeError("Missing credential field")
+              print(f"::add-mask::{value}", flush=True)
+
+          def issue_oidc_session(base_env, root, session_name):
+              request_url = os.environ[
+                  "ACTIONS_ID_TOKEN_REQUEST_URL"
+              ]
+              request_token = os.environ[
+                  "ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+              ]
+
+              parsed = urllib.parse.urlsplit(request_url)
+
+              require(
+                  parsed.scheme == "https"
+                  and parsed.hostname is not None
+                  and parsed.hostname.endswith(
+                      ".actions.githubusercontent.com"
+                  )
+                  and parsed.username is None
+                  and parsed.password is None,
+                  "OIDC request endpoint",
+              )
+
+              query = [
+                  (key, value)
+                  for key, value in urllib.parse.parse_qsl(
+                      parsed.query, keep_blank_values=True
+                  )
+                  if key != "audience"
+              ]
+
+              query.append(
+                  ("audience", "sts.amazonaws.com")
+              )
+
+              url = urllib.parse.urlunsplit(
+                  parsed._replace(
+                      query=urllib.parse.urlencode(query)
+                  )
+              )
+
+              class NoRedirect(urllib.request.HTTPRedirectHandler):
+                  def redirect_request(self, *args, **kwargs):
+                      raise RuntimeError("OIDC redirect blocked")
+
+              request = urllib.request.Request(
+                  url,
+                  headers={
+                      "Authorization": f"Bearer {request_token}",
+                      "Accept": "application/json",
+                  },
+              )
+
+              opener = urllib.request.build_opener(NoRedirect())
+
+              with opener.open(request, timeout=20) as response:
+                  token = json.load(response)["value"]
+
+              mask(token)
+
+              require(
+                  len(token.split(".")) == 3,
+                  "OIDC token received",
+              )
+
+              token_path = root / "oidc-token"
+              token_path.write_text(token, encoding="utf-8")
+              token_path.chmod(0o600)
+
+              assumed = aws_json(
+                  [
+                      "sts",
+                      "assume-role-with-web-identity",
+                      "--role-arn",
+                      os.environ["AWS_ROLE_ARN"],
+                      "--role-session-name",
+                      session_name,
+                      "--web-identity-token",
+                      "file://" + str(token_path),
+                      "--duration-seconds",
+                      "900",
+                  ],
+                  base_env,
+              )
+
+              token_path.unlink()
+
+              credentials = assumed["Credentials"]
+
+              for key in (
+                  "AccessKeyId",
+                  "SecretAccessKey",
+                  "SessionToken",
+              ):
+                  mask(credentials[key])
+
+              session_env = base_env.copy()
+
+              session_env.update({
+                  "AWS_ACCESS_KEY_ID":
+                      credentials["AccessKeyId"],
+                  "AWS_SECRET_ACCESS_KEY":
+                      credentials["SecretAccessKey"],
+                  "AWS_SESSION_TOKEN":
+                      credentials["SessionToken"],
+              })
+
+              print("OIDC STS exchange: PASS")
+              print("Requested credential duration: 900 seconds")
+
+              identity = aws_json(
+                  ["sts", "get-caller-identity"],
+                  session_env,
+              )
+
+              expected_arn = (
+                  f"arn:aws:sts::{EXPECTED_ACCOUNT}:"
+                  f"assumed-role/{EXPECTED_ROLE}/{session_name}"
+              )
+
+              require(
+                  identity["Account"] == EXPECTED_ACCOUNT,
+                  "Expected AWS account",
+              )
+
+              require(
+                  identity["Arn"] == expected_arn,
+                  "Expected production assumed role",
+              )
+
+              expiration = datetime.datetime.fromisoformat(
+                  credentials["Expiration"].replace("Z", "+00:00")
+              )
+              remaining = (
+                  expiration - datetime.datetime.now(datetime.timezone.utc)
+              ).total_seconds()
+              require(0 < remaining <= 960, "Temporary credential expiration")
+              require(remaining >= 600, "Sufficient credential lifetime")
+
+              print("Production identity verified: PASS")
+              credentials.clear()
+              assumed.clear()
+              return session_env, expiration
+
+          class DispatchError(RuntimeError):
+              pass
+
+          def dispatch_check(ok, label):
+              if not ok:
+                  raise DispatchError(label)
+
+          class InvocationError(RuntimeError):
+              pass
+
+          def invocation_check(ok, message):
+              if not ok:
+                  raise InvocationError(message)
+
+          def rollback_context():
+              e = os.environ
+              return (e.get("GITHUB_REPOSITORY_ID") == "1236020737"
+                      and e.get("GITHUB_REF") == "refs/heads/main"
+                      and e.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+                      and e.get("DEPLOY_ENABLED") == "true"
+                      and e.get("ROLLBACK_CONFIRMATION") == "ROLLBACK"
+                      and e.get("GITHUB_RUN_ATTEMPT") == "1"
+                      and re.fullmatch(r"[1-9][0-9]{0,19}", e.get("GITHUB_RUN_ID", "")) is not None
+                      and e.get("AWS_REGION") == EXPECTED_REGION
+                      and e.get("AWS_ROLE_ARN") == f"arn:aws:iam::{EXPECTED_ACCOUNT}:role/{EXPECTED_ROLE}"
+                      and e.get("BACKEND_INSTANCE_ID") == EXPECTED_INSTANCE)
+
+          def rollback_parameters_match(value):
+              return (isinstance(value, dict) and value.get("Operation") == ["rollback"]
+                      and set(value) <= {"Operation", "CommitSha", "ReleaseId", "ArchiveSha256"}
+                      and all(value.get(k, [""]) == [""] for k in ("CommitSha", "ReleaseId", "ArchiveSha256")))
+
+
+          def dispatch_rollback(session_env, expiration):
+              e = os.environ
+              dispatch_check(rollback_context(), "Rollback entry guard")
+              if ROLLBACK_DISPATCH_ENABLED is not True:
+                  raise DispatchError("Production rollback dispatch: BLOCKED")
+              dispatch_check(session_env.get("AWS_REGION") == EXPECTED_REGION
+                             and all(session_env.get(k) for k in
+                                     ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"))
+                             and (expiration - datetime.datetime.now(datetime.timezone.utc)).total_seconds() >= 120,
+                             "SSM temporary credential guard")
+              parameters = {"Operation": ["rollback"]}
+              child = session_env.copy()
+              # SendCommand has no client idempotency token. Never automatically resend.
+              child.update(AWS_MAX_ATTEMPTS="1", AWS_RETRY_MODE="standard",
+                           AWS_CLI_AUTO_PROMPT="off", AWS_PAGER="")
+              argv = ["aws", "--no-cli-pager", "--region", EXPECTED_REGION,
+                      "--endpoint-url", SSM_ENDPOINT,
+                      "--cli-connect-timeout", "10", "--cli-read-timeout", "35",
+                      "ssm", "send-command",
+                      "--document-name", SSM_DOCUMENT,
+                      "--document-version", SSM_DOCUMENT_VERSION,
+                      "--document-hash", SSM_DOCUMENT_SHA256,
+                      "--document-hash-type", "Sha256",
+                      "--instance-ids", EXPECTED_INSTANCE,
+                      "--parameters", json.dumps(parameters, separators=(",", ":")),
+                      "--comment", "HobbyStamp manual rollback " + e["GITHUB_RUN_ID"],
+                      "--timeout-seconds", "120",
+                      "--max-concurrency", "1", "--max-errors", "0", "--output", "json"]
+              try:
+                  response = subprocess.run(argv, env=child, capture_output=True,
+                                            text=True, timeout=50, check=False)
+                  dispatch_check(response.returncode == 0, "SSM acceptance unconfirmed; do not resend")
+                  result = json.loads(response.stdout)
+                  command = result.get("Command") if isinstance(result, dict) else None
+                  dispatch_check(isinstance(command, dict), "SSM response missing command; do not resend")
+                  command_id = command.get("CommandId")
+                  dispatch_check(isinstance(command_id, str)
+                                 and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", command_id)
+                                 and command_id != "00000000-0000-0000-0000-000000000000",
+                                 "SSM command ID invalid; do not resend")
+                  # Preserve the validated ID for manual reconciliation even if other evidence fails.
+                  print("SSM command ID:", command_id, flush=True)
+                  dispatch_check(command.get("DocumentName") == SSM_DOCUMENT
+                                 and command.get("DocumentVersion") in (SSM_DOCUMENT_VERSION, "")
+                                 and command.get("InstanceIds") == [EXPECTED_INSTANCE]
+                                 and command.get("Targets", []) == []
+                                 and rollback_parameters_match(command.get("Parameters")),
+                                 "SSM response identity mismatch; do not resend")
+                  with open(e["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                      f.write(f"command_id={command_id}\ncommand_dispatched=true\n")
+              except DispatchError:
+                  raise
+              except Exception:
+                  raise DispatchError("SSM acceptance unconfirmed; do not resend") from None
+              print("SSM command accepted: PASS (execution not verified)", flush=True)
+              return command_id
+
+          def verify_rollback_summary(stdout):
+              # SSM returns only the first 24000 characters. Never accept a truncated summary.
+              invocation_check(isinstance(stdout, str) and len(stdout) < 24000,
+                               "Missing or possibly truncated deployment output")
+              lines = stdout.replace("\r\n", "\n").splitlines()
+              title = "===== Deployment Summary ====="
+              invocation_check(lines.count(title) == 1, "Missing or duplicate deployment summary")
+              tail = lines[lines.index(title)+1:]
+              proof = ("Previous release rollback: PASS", "Rollback process identity: PASS",
+                       "Rollback health and readiness: PASS", "Transition state: ROLLBACK_VERIFIED")
+              before = lines[:lines.index(title)]
+              invocation_check(all(before.count(x) == 1 for x in proof), "Missing rollback proof")
+              expected = {"MODE": "rollback", "RESULT": "SUCCESS", "EXIT_CODE": "0",
+                          "FAILED_STAGE": "NOT_APPLICABLE", "COMMIT_SHA": "NOT_APPLICABLE",
+                          "RELEASE_ID": "NOT_APPLICABLE", "ARCHIVE_SHA256": "NOT_APPLICABLE",
+                          "ROLLBACK_STATUS": "SUCCESS"}
+              expected_keys = list(expected) + ["DURATION_SECONDS"]
+              invocation_check(len(tail) == len(expected_keys), "Incomplete or extra deployment summary fields")
+              for line, key in zip(tail, expected_keys):
+                  invocation_check(line.startswith(key + "="), "Unexpected deployment summary field")
+                  value = line[len(key)+1:]
+                  if key == "DURATION_SECONDS":
+                      invocation_check(re.fullmatch(r"0|[1-9][0-9]{0,5}", value) and int(value) <= 3600,
+                                       "Invalid deployment duration")
+                  else:
+                      invocation_check(value == expected[key], "Deployment summary mismatch: " + key)
+              return int(tail[-1].split("=",1)[1])
+
+          def wait_for_rollback(session_env, expiration, command_id, refresh_session):
+              invocation_check(ROLLBACK_DISPATCH_ENABLED is True and isinstance(command_id, str)
+                               and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", command_id)
+                               and command_id != "00000000-0000-0000-0000-000000000000",
+                               "Invalid or disabled invocation")
+              invocation_check(rollback_context(), "Rollback invocation context mismatch")
+              start = time.monotonic()
+              deadline = start + SSM_WAIT_SECONDS
+              failures = 0
+              seen = False
+              last_status = None
+              pending = {"Pending": "Pending", "InProgress": "In Progress", "Delayed": "Delayed",
+                         "Cancelling": "Cancelling"}
+              failure_statuses = {"Cancelled", "TimedOut", "Failed"}
+              fatal_details = {"Delivery Timed Out", "Execution Timed Out", "Failed", "Cancelled",
+                               "Undeliverable", "Terminated", "Invalid Platform", "Access Denied"}
+              argv = ["aws", "--no-cli-pager", "--region", EXPECTED_REGION, "--endpoint-url", SSM_ENDPOINT,
+                      "--cli-connect-timeout", "10", "--cli-read-timeout", "35",
+                      "ssm", "get-command-invocation", "--command-id", command_id,
+                      "--instance-id", EXPECTED_INSTANCE, "--plugin-name", SSM_PLUGIN, "--output", "json"]
+              def remaining():
+                  return deadline - time.monotonic()
+              def ensure_time():
+                  invocation_check(remaining() > 0, "Local SSM wait timed out; remote outcome unknown; do not resend")
+              def pause():
+                  ensure_time()
+                  time.sleep(min(5, remaining()))
+              while True:
+                  ensure_time()
+                  if (expiration - datetime.datetime.now(datetime.timezone.utc)).total_seconds() < 120:
+                      invocation_check(remaining() >= 120, "Insufficient time for credential refresh; outcome unknown")
+                      try:
+                          new_env, new_expiration = refresh_session()
+                          invocation_check(new_env.get("AWS_REGION") == EXPECTED_REGION
+                                           and all(new_env.get(k) for k in
+                                               ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"))
+                                           and (new_expiration - datetime.datetime.now(datetime.timezone.utc)).total_seconds() >= 600,
+                                           "Invalid refreshed OIDC credentials")
+                          session_env.clear()
+                          session_env.update(new_env)
+                          new_env.clear()
+                          expiration = new_expiration
+                          print("Polling OIDC credentials renewed: PASS", flush=True)
+                      except Exception:
+                          raise InvocationError("OIDC refresh failed; remote outcome unknown; do not resend") from None
+                  ensure_time()
+                  invocation_check(session_env.get("AWS_REGION") == EXPECTED_REGION
+                                   and all(session_env.get(k) for k in
+                                       ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")),
+                                   "Missing authenticated polling session")
+                  child = session_env.copy()
+                  child.update(AWS_MAX_ATTEMPTS="1", AWS_RETRY_MODE="standard",
+                               AWS_CLI_ERROR_FORMAT="legacy", AWS_CLI_AUTO_PROMPT="off", AWS_PAGER="")
+                  data = None
+                  retry = False
+                  try:
+                      response = subprocess.run(argv, env=child, capture_output=True, text=True,
+                                                timeout=min(50, remaining()), check=False)
+                  except (subprocess.TimeoutExpired, OSError):
+                      retry = True
+                  else:
+                      if response.returncode:
+                          match = re.search(r"An error occurred \(([^)]+)\)", response.stderr)
+                          error = match.group(1) if match else ""
+                          if error == "InvocationDoesNotExist":
+                              invocation_check(not seen and time.monotonic()-start < 90,
+                                               "SSM invocation not found; remote outcome unknown")
+                              pause()
+                              continue
+                          retry = error in ("ThrottlingException", "Throttling", "TooManyRequestsException",
+                                            "InternalServerError", "InternalError", "ServiceUnavailable",
+                                            "RequestTimeout", "RequestTimeoutException") or (
+                              not error and any(x in response.stderr for x in
+                                  ("Could not connect to endpoint URL", "Read timeout on endpoint URL",
+                                   "Connection was closed", "Connection reset by peer", "Connect timeout on endpoint URL")))
+                          invocation_check(retry, "SSM status request rejected; remote outcome unknown")
+                      else:
+                          try:
+                              data = json.loads(response.stdout)
+                          except (ValueError, TypeError):
+                              raise InvocationError("Malformed SSM invocation response") from None
+                  ensure_time()
+                  if retry:
+                      failures += 1
+                      invocation_check(failures <= 5, "SSM status retry budget exhausted; remote outcome unknown")
+                      pause()
+                      continue
+                  failures = 0
+                  invocation_check(isinstance(data, dict) and data.get("CommandId") == command_id
+                                   and data.get("InstanceId") == EXPECTED_INSTANCE
+                                   and data.get("DocumentName") == SSM_DOCUMENT
+                                   and data.get("DocumentVersion") == SSM_DOCUMENT_VERSION
+                                   and data.get("PluginName") == SSM_PLUGIN,
+                                   "SSM invocation identity mismatch")
+                  seen = True
+                  status, details = data.get("Status"), data.get("StatusDetails")
+                  invocation_check(isinstance(status,str) and isinstance(details,str), "Missing SSM status")
+                  if status in failure_statuses or details in fatal_details:
+                      # Never print raw remote failure output, and never resend/cancel here.
+                      safe_status = status if status in failure_statuses else "Failed"
+                      safe_detail = details if details in fatal_details else "Unknown"
+                      raise InvocationError("SSM terminal failure: " + safe_status + " / " + safe_detail)
+                  if status == "Success":
+                      invocation_check(details == "Success" and type(data.get("ResponseCode")) is int
+                                       and data["ResponseCode"] == 0,
+                                       "SSM success evidence inconsistent")
+                      duration = verify_rollback_summary(data.get("StandardOutputContent"))
+                      ensure_time()
+                      with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                          f.write(f"rollback_verified=true\nrollback_duration_seconds={duration}\n")
+                      print("SSM rollback completion and health: PASS", flush=True)
+                      return duration
+                  invocation_check(status in pending and details == pending[status], "Unexpected SSM invocation status")
+                  if status != last_status:
+                      print("SSM invocation state:", status, flush=True)
+                      last_status = status
+                  pause()
+
+          def run_rollback():
+              dispatch_check(rollback_context(), "Rollback entry guard")
+              dispatch_check(ROLLBACK_DISPATCH_ENABLED is True, "Production rollback dispatch: BLOCKED")
+              require(all(not os.environ.get(k) for k in (
+                  "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE",
+                  "AWS_DEFAULT_PROFILE", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+                  "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")), "No existing AWS credentials")
+              github_token = os.environ.pop("GH_TOKEN", "")
+              verify_current_main(github_token)
+              base_env = {k:v for k,v in os.environ.items() if not k.startswith("AWS_")
+                          and k not in ("ACTIONS_ID_TOKEN_REQUEST_TOKEN","ACTIONS_ID_TOKEN_REQUEST_URL")}
+              base_env.update(AWS_REGION=EXPECTED_REGION, AWS_DEFAULT_REGION=EXPECTED_REGION,
+                              AWS_EC2_METADATA_DISABLED="true", AWS_PAGER="", AWS_CLI_AUTO_PROMPT="off",
+                              AWS_STS_REGIONAL_ENDPOINTS="regional")
+              name = "hobbystamp-rb-" + os.environ["GITHUB_RUN_ID"] + "-1"
+              with tempfile.TemporaryDirectory(prefix="hobbystamp-rollback-") as temp:
+                  directory = pathlib.Path(temp)
+                  for filename, key in (("config","AWS_CONFIG_FILE"),("credentials","AWS_SHARED_CREDENTIALS_FILE")):
+                      path = directory / filename
+                      path.touch(mode=0o600)
+                      base_env[key] = str(path)
+                  session, expiry = issue_oidc_session(base_env, directory, name)
+                  try:
+                      verify_current_main(github_token)
+                      command_id = dispatch_rollback(session, expiry)
+                      wait_for_rollback(session, expiry, command_id,
+                                        lambda: issue_oidc_session(base_env, directory, name))
+                  finally:
+                      session.clear()
+              print("Production rollback verified: PASS")
+
+          if __name__ == "__main__":
+              try:
+                  run_rollback()
+              except (DispatchError, InvocationError) as error:
+                  print("::error::" + str(error), flush=True)
+                  raise SystemExit(1)
+              except Exception:
+                  print("::error::Rollback outcome unverified; do not resend", flush=True)
+                  raise SystemExit(1)
+          ROLLBACK_PY
+
+      - name: Record production rollback result
+        if: ${{ always() }}
+        timeout-minutes: 1
+        env:
+          SUMMARY_MODE: rollback
+          SUMMARY_JOB: ${{ job.status }}
+          SUMMARY_STEP: ${{ steps.rollback_operation.outcome }}
+          SUMMARY_COMMAND: ${{ steps.rollback_operation.outputs.command_id }}
+          SUMMARY_VERIFIED: ${{ steps.rollback_operation.outputs.rollback_verified }}
+          SUMMARY_DURATION: ${{ steps.rollback_operation.outputs.rollback_duration_seconds }}
+        run: |
+          set -Eeuo pipefail
+          set +x
+          python3 -B <<'SUMMARY_PY'
+          import os, re, urllib.parse
+
+          def value(name, pattern):
+              x = os.environ.get(name,"")
+              return x if re.fullmatch(pattern,x) else "not confirmed"
+
+          def render():
+              e = os.environ
+              mode = e["SUMMARY_MODE"]
+              verified = e.get("SUMMARY_VERIFIED") == "true"
+              protected = e.get("SUMMARY_PROTECTED") == "true"
+              rows = [
+                  ("Operation",mode),
+                  ("Workflow commit",value("GITHUB_SHA",r"[a-f0-9]{40}")),
+                  ("Run ID",value("GITHUB_RUN_ID",r"[1-9][0-9]{0,19}")),
+                  ("Attempt",value("GITHUB_RUN_ATTEMPT",r"[1-9][0-9]{0,19}")),
+                  ("Job status",value("SUMMARY_JOB",r"success|failure|cancelled|skipped")),
+                  ("Operation step",value("SUMMARY_STEP",r"success|failure|cancelled|skipped")),
+                  ("SSM command ID",value("SUMMARY_COMMAND",r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")),
+                  ("SSM operation verified","YES" if verified else "NOT CONFIRMED"),
+                  ("Duration (seconds)",value("SUMMARY_DURATION",r"0|[1-9][0-9]{0,5}"))
+              ]
+              if mode == "deploy":
+                  rows += [
+                      ("Release ID",value("SUMMARY_RELEASE",r"[a-f0-9]{12}-[1-9][0-9]{0,19}-[1-9][0-9]{0,19}")),
+                      ("Archive SHA256",value("SUMMARY_SHA",r"[a-f0-9]{64}"))
+                  ]
+                  for label,key in (("Archive version ID","SUMMARY_ARCHIVE_VERSION"),
+                                    ("Checksum version ID","SUMMARY_CHECKSUM_VERSION")):
+                      version=value(key,r"[!-~]{1,1024}")
+                      rows.append((label,urllib.parse.quote(version,safe="-_.~") if version!="not confirmed" else version))
+                  rows.append(("Release protection","VERIFIED" if verified and protected else "NOT CONFIRMED"))
+                  if verified and not protected:
+                      rows.append(("Attention","Deployment verified; protection not confirmed. Reconcile without resending."))
+              else:
+                  rows.append(("Release protection","UNCHANGED; rollback target version not supplied by SSM"))
+              if not verified:
+                  rows.append(("Attention","Execution not confirmed; inspect command and service before any retry."))
+              return "## Backend production "+mode+"\n\n| Field | Result |\n| --- | --- |\n"+"".join(
+                  "| "+key+" | "+val+" |\n" for key,val in rows)
+
+          if __name__ == "__main__":
+              with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as f:
+                  f.write(render())
+          SUMMARY_PY

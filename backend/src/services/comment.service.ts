@@ -1,3 +1,7 @@
+import type { EntityManager } from "typeorm";
+import { AppError } from "../errors/AppError";
+import { ErrorCode } from "../errors/ErrorCode";
+
 import { AppDataSource } from "../config/data-source";
 import { Comment } from "../entities/comment.entity";
 import { User } from "../entities/user.entity";
@@ -29,13 +33,19 @@ export const createComment = async (
   userId: number,
   postId: number,
   content: string,
+  transactionManager?: EntityManager,
 ) => {
+  const operation = async (manager: EntityManager) => {
+    const userRepository = manager.getRepository(User);
+    const postRepository = manager.getRepository(Post);
+    const commentRepository = manager.getRepository(Comment);
+
   const user = await userRepository.findOne({
     where: { id: userId },
   });
 
   if (!user) {
-    throw new Error("USER_NOT_FOUND");
+    throw new AppError(404, ErrorCode.USER_NOT_FOUND, "사용자를 찾을 수 없습니다.");
   }
 
   const post = await postRepository.findOne({
@@ -43,7 +53,7 @@ export const createComment = async (
   });
 
   if (!post) {
-    throw new Error("POST_NOT_FOUND");
+    throw new AppError(404, ErrorCode.POST_NOT_FOUND, "게시글을 찾을 수 없습니다.");
   }
 
   const comment = commentRepository.create({
@@ -55,6 +65,17 @@ export const createComment = async (
   const savedComment = await commentRepository.save(comment);
 
   return toCommentResponse(savedComment);
+  };
+
+  if (transactionManager) {
+    if (!transactionManager.queryRunner?.isTransactionActive) {
+      throw new Error("An active transaction is required.");
+    }
+
+    return operation(transactionManager);
+  }
+
+  return AppDataSource.transaction(operation);
 };
 
 // ========================================
@@ -66,7 +87,7 @@ export const getComments = async (postId: number) => {
   });
 
   if (!post) {
-    throw new Error("POST_NOT_FOUND");
+    throw new AppError(404, ErrorCode.POST_NOT_FOUND, "게시글을 찾을 수 없습니다.");
   }
 
   const comments = await commentRepository.find({
@@ -95,11 +116,16 @@ export const updateComment = async (
   userId: number,
   commentId: number,
   content: string,
+  transactionManager?: EntityManager,
 ) => {
+  const operation = async (manager: EntityManager) => {
+    const commentRepository = manager.getRepository(Comment);
+
   const comment = await commentRepository.findOne({
     where: {
       id: commentId,
     },
+    lock: { mode: "pessimistic_write" },
 
     relations: {
       user: true,
@@ -107,12 +133,12 @@ export const updateComment = async (
   });
 
   if (!comment) {
-    throw new Error("COMMENT_NOT_FOUND");
+    throw new AppError(404, ErrorCode.COMMENT_NOT_FOUND, "댓글을 찾을 수 없습니다.");
   }
 
   // 댓글 작성자만 수정 가능
   if (comment.user.id !== userId) {
-    throw new Error("FORBIDDEN");
+    throw new AppError(403, ErrorCode.FORBIDDEN, "해당 작업에 대한 권한이 없습니다.");
   }
 
   comment.content = content;
@@ -120,16 +146,35 @@ export const updateComment = async (
   const savedComment = await commentRepository.save(comment);
 
   return toCommentResponse(savedComment);
+  };
+
+  if (transactionManager) {
+    if (!transactionManager.queryRunner?.isTransactionActive) {
+      throw new Error("An active transaction is required.");
+    }
+
+    return operation(transactionManager);
+  }
+
+  return AppDataSource.transaction(operation);
 };
 
 // ========================================
 // 댓글 삭제
 // ========================================
-export const deleteComment = async (userId: number, commentId: number) => {
+export const deleteComment = async (
+  userId: number,
+  commentId: number,
+  transactionManager?: EntityManager,
+) => {
+  const operation = async (manager: EntityManager) => {
+    const commentRepository = manager.getRepository(Comment);
+
   const comment = await commentRepository.findOne({
     where: {
       id: commentId,
     },
+    lock: { mode: "pessimistic_write" },
 
     relations: {
       user: true,
@@ -137,13 +182,24 @@ export const deleteComment = async (userId: number, commentId: number) => {
   });
 
   if (!comment) {
-    throw new Error("COMMENT_NOT_FOUND");
+    throw new AppError(404, ErrorCode.COMMENT_NOT_FOUND, "댓글을 찾을 수 없습니다.");
   }
 
   // 댓글 작성자만 삭제 가능
   if (comment.user.id !== userId) {
-    throw new Error("FORBIDDEN");
+    throw new AppError(403, ErrorCode.FORBIDDEN, "해당 작업에 대한 권한이 없습니다.");
   }
 
   await commentRepository.remove(comment);
+  };
+
+  if (transactionManager) {
+    if (!transactionManager.queryRunner?.isTransactionActive) {
+      throw new Error("An active transaction is required.");
+    }
+
+    return operation(transactionManager);
+  }
+
+  return AppDataSource.transaction(operation);
 };

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import type { Hobby } from "../../api/hobby";
 
@@ -12,6 +12,7 @@ type RecordFormData = {
 
 type RecordFormProps = {
   hobbies: Hobby[];
+  mutationSubmitting?: boolean;
 
   onAddRecord: (
     record: RecordFormData,
@@ -20,8 +21,10 @@ type RecordFormProps = {
 
 function RecordForm({
   hobbies,
+  mutationSubmitting = false,
   onAddRecord,
 }: RecordFormProps) {
+  const inFlight = useRef(false);
   const [hobbyId, setHobbyId] =
     useState("");
 
@@ -47,6 +50,10 @@ function RecordForm({
   ) => {
     event.preventDefault();
 
+    if (inFlight.current || mutationSubmitting) {
+      return;
+    }
+
     /*
      * 필수 입력값 검사
      */
@@ -62,6 +69,7 @@ function RecordForm({
     }
 
     try {
+      inFlight.current = true;
       setIsSubmitting(true);
 
       /*
@@ -88,7 +96,11 @@ function RecordForm({
           .toISOString()
           .split("T")[0],
       );
+    } catch {
+      // RecordPage displays the error.
+      // Preserve form values for retry.
     } finally {
+      inFlight.current = false;
       setIsSubmitting(false);
     }
   };
@@ -114,6 +126,7 @@ function RecordForm({
 
           <select
             id="hobby"
+            disabled={isSubmitting || mutationSubmitting}
             value={hobbyId}
             onChange={(event) =>
               setHobbyId(
@@ -148,6 +161,7 @@ function RecordForm({
 
           <input
             id="title"
+            disabled={isSubmitting || mutationSubmitting}
             type="text"
             value={title}
             onChange={(event) =>
@@ -169,6 +183,7 @@ function RecordForm({
 
           <input
             id="activityDate"
+            disabled={isSubmitting || mutationSubmitting}
             type="date"
             value={activityDate}
             onChange={(event) =>
@@ -191,6 +206,7 @@ function RecordForm({
 
           <textarea
             id="content"
+            disabled={isSubmitting || mutationSubmitting}
             value={content}
             onChange={(event) =>
               setContent(
@@ -207,6 +223,7 @@ function RecordForm({
         <label className="flex cursor-pointer items-center gap-3 rounded-xl bg-orange-50 p-4">
           <input
             type="checkbox"
+            disabled={isSubmitting || mutationSubmitting}
             checked={goalAchieved}
             onChange={(event) =>
               setGoalAchieved(
@@ -224,7 +241,7 @@ function RecordForm({
         {/* 등록 버튼 */}
         <button
           type="submit"
-          disabled={isSubmitting}
+          disabled={isSubmitting || mutationSubmitting}
           className="w-full rounded-xl bg-orange-500 px-4 py-3 font-semibold text-white transition hover:bg-orange-600 disabled:cursor-not-allowed disabled:bg-orange-300"
         >
           {isSubmitting

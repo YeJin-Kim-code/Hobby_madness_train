@@ -37,6 +37,51 @@ export class Post {
     })
     aiSummary!: string | null;
 
+    @Column({
+        name: "ai_summary_source_hash",
+        type: "char",
+        length: 64,
+        nullable: true,
+        select: false,
+    })
+    aiSummarySourceHash!: string | null;
+
+    @Column({
+        name: "ai_summary_cache_hash",
+        type: "char",
+        length: 64,
+        nullable: true,
+        select: false,
+    })
+    aiSummaryCacheHash!: string | null;
+
+    @Column({
+        name: "ai_summary_model",
+        type: "varchar",
+        length: 100,
+        nullable: true,
+        select: false,
+    })
+    aiSummaryModel!: string | null;
+
+    @Column({
+        name: "ai_summary_generated_at",
+        type: "datetime",
+        precision: 3,
+        nullable: true,
+        select: false,
+    })
+    aiSummaryGeneratedAt!: Date | null;
+
+    @Column({
+        name: "ai_summary_expires_at",
+        type: "datetime",
+        precision: 3,
+        nullable: true,
+        select: false,
+    })
+    aiSummaryExpiresAt!: Date | null;
+
     @CreateDateColumn({ name: "created_at" })
     createdAt!: Date;
 
