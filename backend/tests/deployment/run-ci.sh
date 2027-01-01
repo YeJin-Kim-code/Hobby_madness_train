@@ -5,12 +5,15 @@ umask 077
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 suite="$root/tests/deployment"
 source="$root/scripts/deploy-backend.sh"
+workflows="$root/../.github/workflows"
 
 expected_digest="sha256:dd5847a04b0deee391fa145f1f4c6d214196668b6bcc7988ebed67249f226844"
 image="node@$expected_digest"
 
 test -f "$source"
 test -f "$suite/fixture.py"
+test -f "$workflows/backend-cd.yml"
+test -f "$workflows/backend-rollback.yml"
 
 if ! docker image inspect "$image" >/dev/null 2>&1; then
     docker pull --platform linux/amd64 "$image"
@@ -59,6 +62,8 @@ tests=(
     test_full_deployment_integration.py
     test_activation_entrypoint.py
     test_static_security_review_v2.py
+    test_ssm_completion.py
+    test_rollback_workflow.py
 )
 
 declare -A markers=(
@@ -73,6 +78,8 @@ declare -A markers=(
     [test_full_deployment_integration.py]="Full normal deployment integration tests: 2/2 PASS"
     [test_activation_entrypoint.py]="Activation entrypoint tests: 16/16 PASS"
     [test_static_security_review_v2.py]="Static syntax and baseline security checks: PASS"
+    [test_ssm_completion.py]="SSM completion tests: 61/61 PASS"
+    [test_rollback_workflow.py]="Rollback tests: 51/51 PASS"
 )
 
 test "${#markers[@]}" -eq "${#tests[@]}"
@@ -82,6 +89,17 @@ passed=0
 for test_file in "${tests[@]}"; do
     echo "===== $test_file ====="
     test -f "$suite/$test_file"
+
+    workflow_args=()
+
+    case "$test_file" in
+        test_ssm_completion.py)
+            workflow_args=(/workflows/backend-cd.yml)
+            ;;
+        test_rollback_workflow.py)
+            workflow_args=(/workflows/backend-rollback.yml)
+            ;;
+    esac
 
     output="$(docker run --rm \
         --pull=never \
@@ -95,8 +113,9 @@ for test_file in "${tests[@]}"; do
         --tmpfs /tmp:rw,exec,nosuid,nodev,size=32m \
         --mount "type=bind,source=$suite,target=/probe,readonly" \
         --mount "type=bind,source=$temp,target=/source,readonly" \
+        --mount "type=bind,source=$workflows,target=/workflows,readonly" \
         --entrypoint python3 \
-        "$image" -B "/probe/$test_file" 2>&1)" || {
+        "$image" -B "/probe/$test_file" "${workflow_args[@]}" 2>&1)" || {
         printf '%s\n' "$output"
         echo "Deployment test failed: $test_file" >&2
         exit 1
