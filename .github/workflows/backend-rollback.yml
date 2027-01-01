@@ -84,7 +84,7 @@ jobs:
                   raise RuntimeError("Latest main verification failed; dispatch blocked") from None
               print("LATEST_MAIN_SHA=PASS", flush=True)
 
-          ROLLBACK_DISPATCH_ENABLED = False
+          ROLLBACK_DISPATCH_ENABLED = True
 
 
           EXPECTED_ACCOUNT = "719535286551"
@@ -97,9 +97,9 @@ jobs:
 
           SSM_DOCUMENT = "HobbyStampBackendDeploy"
 
-          SSM_DOCUMENT_VERSION = "1"
+          SSM_DOCUMENT_VERSION = "2"
 
-          SSM_DOCUMENT_SHA256 = "e312b37447d7db34aa89af206c41b6b3e6a2c093df08e3e40d56d84456da5d43"
+          SSM_DOCUMENT_SHA256 = "4704bdfae7af02d184b320609d6f3192d771a3bac7d17fbfeefc3cf20cf5e5a9"
 
           SSM_ENDPOINT = "https://ssm.ap-northeast-2.amazonaws.com"
 
@@ -552,6 +552,20 @@ jobs:
                   print("::error::Rollback outcome unverified; do not resend", flush=True)
                   raise SystemExit(1)
           ROLLBACK_PY
+
+      - name: Require verified production rollback
+        timeout-minutes: 1
+        env:
+          COMMAND_DISPATCHED: ${{ steps.rollback_operation.outputs.command_dispatched }}
+          ROLLBACK_VERIFIED: ${{ steps.rollback_operation.outputs.rollback_verified }}
+        run: |
+          set -Eeuo pipefail
+          set +x
+          if [[ "$COMMAND_DISPATCHED" != "true" || "$ROLLBACK_VERIFIED" != "true" ]]; then
+            echo "::error::Production rollback not confirmed; inspect evidence before retry"
+            exit 1
+          fi
+          echo "PRODUCTION_ROLLBACK_VERIFIED=PASS"
 
       - name: Record production rollback result
         if: ${{ always() }}
