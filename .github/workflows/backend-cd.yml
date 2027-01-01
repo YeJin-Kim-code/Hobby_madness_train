@@ -1321,7 +1321,7 @@ jobs:
                           f.write(f"deployment_verified=true\ndeployment_duration_seconds={duration}\n")
                       print("SSM deployment completion and release identity: PASS", flush=True)
                       return duration
-                  invocation_check(status in pending and details == pending[status], "Unexpected SSM invocation status")
+                  invocation_check(status in pending and (details == pending[status] or (status == "InProgress" and details == "InProgress")), "Unexpected SSM invocation status: status=" + (status if status in pending else "Unknown") + " / detail=" + (details if details in ("Pending", "In Progress", "InProgress", "Delayed", "Cancelling", "Success") else "Unknown"))
                   if status != last_status:
                       print("SSM invocation state:", status, flush=True)
                       last_status = status
