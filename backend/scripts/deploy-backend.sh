@@ -3383,7 +3383,26 @@ if [[ "$mode" == deploy || "$mode" == rollback ]]; then
     begin_audit_log
 fi
 
-stage_begin implementation_pending
-
-# No operational command is enabled at this implementation stage.
-fail 10 implementation_pending
+case "$mode" in
+    deploy)
+        download_release_artifacts
+        verify_release_artifacts
+        prepare_release_directory
+        install_release_dependencies
+        connect_release_configuration
+        execute_release_migrations
+        record_release_transition
+        switch_current_release
+        switch_backend_process
+        verify_backend_health
+        [[ "$health_ready" == 1 ]] || fail 70 internal_error
+        ;;
+    rollback)
+        rollback_previous_release
+        [[ "$rollback_status" == SUCCESS ]] || fail 20 manual_rollback
+        ;;
+    *)
+        fail 2 command_dispatch
+        ;;
+esac
+exit 0

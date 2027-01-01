@@ -1,7 +1,7 @@
 import copy,fcntl,hashlib,json,os,pathlib,shutil,socket,stat,subprocess,sys,time,tempfile
 P=pathlib.Path
 probe=P("/source");source=probe/"deploy-backend.sh"
-assert hashlib.sha256(source.read_bytes()).hexdigest()=="30883ccba5b2e39f7126ef058db33a6aa23fe57d3f112c7d3d917e15098c1a5d"
+assert hashlib.sha256(source.read_bytes()).hexdigest()=="fe0e9efdf970686a6f665064101972f709aa682e266ec809b78cbbbd845bb702"
 tmp=tempfile.TemporaryDirectory(dir="/home/ec2-user",prefix="health-rollback-")
 home=P(tmp.name);root=home/'.hobbystamp-deploy';state=root/'state';current=root/'current'
 pmhome=home/'.pm2';control=pmhome/'mock.json';calls=pmhome/'calls';config=root/'shared'/'ecosystem.config.cjs';record=state/'transition.json'
@@ -116,7 +116,7 @@ def cleanup_new():
 try:
     daemon=launch(home,'PM2 v7.0.4: God Daemon (fixture)');(pmhome/'pm2.pid').write_text(str(daemon.pid))
     src=source.read_text()
-    ck(src.endswith('# No operational command is enabled at this implementation stage.\nfail 10 implementation_pending\n'),'production gate')
+    ck(src.endswith('case "$mode" in\n    deploy)\n        download_release_artifacts\n        verify_release_artifacts\n        prepare_release_directory\n        install_release_dependencies\n        connect_release_configuration\n        execute_release_migrations\n        record_release_transition\n        switch_current_release\n        switch_backend_process\n        verify_backend_health\n        [[ "$health_ready" == 1 ]] || fail 70 internal_error\n        ;;\n    rollback)\n        rollback_previous_release\n        [[ "$rollback_status" == SUCCESS ]] || fail 20 manual_rollback\n        ;;\n    *)\n        fail 2 command_dispatch\n        ;;\nesac\nexit 0\n'),'activated production entrypoint')
     r=run('bash','-n',str(source));ck(r.returncode==0 and not r.stderr,'original Bash syntax')
     f=sub(src,'deployment_home=/home/ec2-user','deployment_home="$TEST_HOME"')
     f=sub(f,'readonly NODE_EXECUTABLE=/usr/bin/node-22','readonly NODE_EXECUTABLE="$TEST_NODE"')
@@ -131,7 +131,9 @@ try:
         if tag=='ROLLBACK_PY':
             short=short.replace('9774eb20171c6c4e3bbc57a52efa98ca82c5256921c1ebfe3decb95eec5e57f8',leg['entrypoint_sha256']).replace('7eccbd495c6b02112cb2caa18b4873481a03be8a72075741dfde94ba35e308d8',leg['lockfile_sha256'])
         f=sub(f,body,short)
-    f=sub(f,'fail 10 implementation_pending\n','''if [[ "$mode" == deploy ]]; then
+    f=sub(f,'case "$mode" in\n    deploy)\n        download_release_artifacts\n        verify_release_artifacts\n        prepare_release_directory\n        install_release_dependencies\n        connect_release_configuration\n        execute_release_migrations\n        record_release_transition\n        switch_current_release\n        switch_backend_process\n        verify_backend_health\n        [[ "$health_ready" == 1 ]] || fail 70 internal_error\n        ;;\n    rollback)\n        rollback_previous_release\n        [[ "$rollback_status" == SUCCESS ]] || fail 20 manual_rollback\n        ;;\n    *)\n        fail 2 command_dispatch\n        ;;\nesac\nexit 0\n','''stage_begin implementation_pending
+
+if [[ "$mode" == deploy ]]; then
     release_directory="$deployment_root/releases/$release_id"
     transition_ready=1; link_switched=1; pm2_ready=1
     activation_attempted="$TEST_ACTIVATION"
@@ -399,7 +401,7 @@ fail 10 implementation_pending
 
     ck(count==15,"registered test count")
     ck(sha(source.read_bytes())==
-       "30883ccba5b2e39f7126ef058db33a6aa23fe57d3f112c7d3d917e15098c1a5d",
+       "fe0e9efdf970686a6f665064101972f709aa682e266ec809b78cbbbd845bb702",
        "original source preserved")
     print("Manual rollback integration tests: 15/15 PASS",flush=True)
 finally:
