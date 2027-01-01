@@ -71,6 +71,7 @@ declare -A markers=(
     [test_manual_rollback_integration.py]="Manual rollback integration tests: 15/15 PASS"
     [test_release_retention_integration_v2.py]="Release retention integration tests: 15/15 PASS"
     [test_full_deployment_integration.py]="Full normal deployment integration tests: 2/2 PASS"
+    [test_activation_entrypoint.py]="Activation entrypoint tests: 16/16 PASS"
     [test_static_security_review_v2.py]="Static syntax and baseline security checks: PASS"
 )
 
