@@ -1,8 +1,8 @@
+import { loadTestEnvironment, createTestDatabaseTls } from "./test-env.setup";
 import "reflect-metadata";
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { parse } from "dotenv";
 import { DataSource } from "typeorm";
 import type { QueryRunner } from "typeorm";
 
@@ -30,11 +30,7 @@ export const TEST_LIFECYCLE_LOCK =
   "hobbystamp_test:lifecycle:v1";
 
 export function createTestLifecycle() {
-  const raw = parse(
-    readFileSync(
-      resolve(process.cwd(), ".env.test")
-    )
-  );
+  const raw = loadTestEnvironment();
 
   const env = parseTestEnvironment(raw);
 
@@ -52,12 +48,7 @@ export function createTestLifecycle() {
     username: env.TEST_DB_USERNAME,
     password: env.TEST_DB_PASSWORD,
 
-    ssl: {
-      ca: readFileSync(
-        "C:/ProgramData/MySQL/MySQL Server 8.0/Data/ca.pem"
-      ),
-      rejectUnauthorized: true
-    },
+    ssl: createTestDatabaseTls(raw),
 
     synchronize: false,
     dropSchema: false,
@@ -191,7 +182,7 @@ export function createTestLifecycle() {
         "CURRENT_USER() AS accountName"
       );
 
-      assertSafeConnectedDatabase(identity);
+      assertSafeConnectedDatabase(identity, raw);
 
       const tls = await lockRunner.query(
         "SHOW SESSION STATUS LIKE 'Ssl_cipher'"

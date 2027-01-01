@@ -1,3 +1,5 @@
+import { getAllowedTestDatabaseAccounts } from "../../setup/test-db-safety.setup";
+import { loadTestEnvironment } from "../../setup/test-env.setup";
 import { randomUUID } from "node:crypto";
 import { useRealTestApplication } from "../../helpers/real-app.helper";
 import { createUserFixture } from "../../fixtures/user.factory";
@@ -47,10 +49,7 @@ describe("Hobby record retrieval and isolation", () => {
 
     expect(rows[0]?.db).toBe("hobbystamp_test");
 
-    expect([
-      "hobbystamp_test_user@localhost",
-      "hobbystamp_test_user@127.0.0.1"
-    ]).toContain(rows[0]?.account);
+    expect(getAllowedTestDatabaseAccounts(loadTestEnvironment())).toContain(rows[0]?.account);
   }
 
   function repository() {

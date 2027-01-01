@@ -1,3 +1,5 @@
+import { getAllowedTestDatabaseAccounts } from "../../setup/test-db-safety.setup";
+import { loadTestEnvironment } from "../../setup/test-env.setup";
 import {
   describe,
   expect,
@@ -100,10 +102,7 @@ describe("Expired and forged refresh token protection", () => {
     expect(identity[0].databaseName)
       .toBe("hobbystamp_test");
 
-    expect([
-      "hobbystamp_test_user@localhost",
-      "hobbystamp_test_user@127.0.0.1"
-    ]).toContain(identity[0].accountName);
+    expect(getAllowedTestDatabaseAccounts(loadTestEnvironment())).toContain(identity[0].accountName);
 
     expect(Number.isInteger(daysAgo)).toBe(true);
     expect(daysAgo).toBeGreaterThanOrEqual(1);

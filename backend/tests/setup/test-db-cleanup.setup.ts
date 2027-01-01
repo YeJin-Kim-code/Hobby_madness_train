@@ -1,7 +1,7 @@
+import { loadTestEnvironment, createTestDatabaseTls } from "./test-env.setup";
 import "reflect-metadata";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { parse } from "dotenv";
 import { DataSource } from "typeorm";
 import type { EntityManager } from "typeorm";
 
@@ -133,7 +133,7 @@ export async function cleanTestDatabase(
       "CURRENT_USER() AS accountName"
     );
 
-    assertSafeConnectedDatabase(identity);
+    assertSafeConnectedDatabase(identity, raw);
 
     const checks = await manager.query(
       "SELECT @@FOREIGN_KEY_CHECKS AS enabled"
@@ -252,11 +252,7 @@ export async function cleanTestDatabase(
 export async function runTestCleanup(
   verify = false
 ) {
-  const raw = parse(
-    readFileSync(
-      resolve(process.cwd(), ".env.test")
-    )
-  );
+  const raw = loadTestEnvironment();
 
   const env = parseTestEnvironment(raw);
 
@@ -277,12 +273,7 @@ export async function runTestCleanup(
     username: env.TEST_DB_USERNAME,
     password: env.TEST_DB_PASSWORD,
 
-    ssl: {
-      ca: readFileSync(
-        "C:/ProgramData/MySQL/MySQL Server 8.0/Data/ca.pem"
-      ),
-      rejectUnauthorized: true
-    },
+    ssl: createTestDatabaseTls(raw),
 
     synchronize: false,
     dropSchema: false,

@@ -1,3 +1,5 @@
+import { getAllowedTestDatabaseAccounts } from "../../setup/test-db-safety.setup";
+import { loadTestEnvironment } from "../../setup/test-env.setup";
 import { createRequire as createCleanupRequire } from "node:module";
 import { resolve as resolveCleanupPath } from "node:path";
 
@@ -211,10 +213,7 @@ describe("Session expiration and cleanup policy", () => {
 
     expect(rows[0]?.db).toBe("hobbystamp_test");
 
-    expect([
-      "hobbystamp_test_user@localhost",
-      "hobbystamp_test_user@127.0.0.1"
-    ]).toContain(rows[0]?.account);
+    expect(getAllowedTestDatabaseAccounts(loadTestEnvironment())).toContain(rows[0]?.account);
   }
 
   async function cleanup(batchSize?: number): Promise<number> {

@@ -1,3 +1,5 @@
+import { getAllowedTestDatabaseAccounts } from "../../setup/test-db-safety.setup";
+import { loadTestEnvironment } from "../../setup/test-env.setup";
 import { vi } from "vitest";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
@@ -62,10 +64,7 @@ describe("AI lock ownership and release failure integration", () => {
 
     expect(rows[0]?.db).toBe("hobbystamp_test");
 
-    expect([
-      "hobbystamp_test_user@localhost",
-      "hobbystamp_test_user@127.0.0.1"
-    ]).toContain(rows[0]?.account);
+    expect(getAllowedTestDatabaseAccounts(loadTestEnvironment())).toContain(rows[0]?.account);
   }
 
   async function setupUser() {

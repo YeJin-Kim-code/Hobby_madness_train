@@ -39,6 +39,13 @@ export default defineConfig({
     }
   ],
   test: {
+    // Explicit test execution safety policy
+    maxWorkers: 1,
+    isolate: true,
+    retry: 0,
+    allowOnly: false,
+    passWithNoTests: false,
+    reporters: ["default"],
     coverage: {
       provider: "v8",
       enabled: false,
@@ -59,6 +66,7 @@ export default defineConfig({
       clean: true
     },
     environment: "node",
+    setupFiles: ["./tests/setup/test-network-guard.setup.ts"],
     globals: false,
     include: [
       "tests/**/*.unit.test.ts",

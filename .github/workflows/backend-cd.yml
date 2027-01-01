@@ -1,0 +1,1674 @@
+name: Backend CD
+
+on:
+  workflow_call:
+    inputs:
+      release_id:
+        required: true
+        type: string
+      artifact_id:
+        required: true
+        type: string
+      artifact_digest:
+        required: true
+        type: string
+      archive_sha256:
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  deploy:
+    name: Backend Production CD
+    if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' && vars.BACKEND_DEPLOY_ENABLED == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    concurrency:
+      group: hobbystamp-backend-production
+      cancel-in-progress: false
+    environment: backend-production
+
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Validate deployment entry conditions
+        timeout-minutes: 1
+        env:
+          DEPLOY_ENABLED: ${{ vars.BACKEND_DEPLOY_ENABLED }}
+          EXPECTED_REPOSITORY_ID: '1236020737'
+        run: |
+          set -Eeuo pipefail
+          set +x
+
+          if [[ "${GITHUB_REPOSITORY_ID:-}" != "$EXPECTED_REPOSITORY_ID" ]]; then
+            echo "::error::Unexpected repository identity"
+            exit 1
+          fi
+
+          if [[ "${GITHUB_REF:-}" != "refs/heads/main" ]]; then
+            echo "::error::Production deployment requires main"
+            exit 1
+          fi
+
+          if [[ "${DEPLOY_ENABLED:-}" != "true" ]]; then
+            echo "::error::Production deployment is disabled"
+            exit 1
+          fi
+
+          if [[ "${GITHUB_RUN_ATTEMPT:-}" != "1" ]]; then
+            echo "::error::Production deployment rerun blocked"
+            exit 1
+          fi
+
+          echo "CD_ENTRY_GUARD=PASS"
+
+      - name: Verify successful CI artifact provenance and integrity
+        id: verified_artifact
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RELEASE_ID: ${{ inputs.release_id }}
+          INPUT_ARTIFACT_ID: ${{ inputs.artifact_id }}
+          INPUT_ARTIFACT_DIGEST: ${{ inputs.artifact_digest }}
+          INPUT_ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          python3 -B <<'CD_PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import shutil
+          import stat
+          import tempfile
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+          import zipfile
+          from pathlib import Path
+
+          REPO = "YeJin-Kim-code/Hobby_madness_train"
+          REPO_ID = 1236020737
+          LIMIT = 64 * 1024 * 1024
+          ZIP_LIMIT = LIMIT + 1024 * 1024
+
+          def require(ok, message):
+              if not ok:
+                  raise RuntimeError(message)
+
+          def valid_inputs(sha, run, attempt, release, aid, digest, archive_sha):
+              require(re.fullmatch(r"[a-f0-9]{40}", sha), "Commit format")
+              require(all(re.fullmatch(r"[1-9][0-9]{0,19}", x)
+                          for x in (run, attempt, aid)), "Numeric identity format")
+              require(release == f"{sha[:12]}-{run}-{attempt}", "Release identity")
+              require(all(re.fullmatch(r"[a-f0-9]{64}", x)
+                          for x in (digest, archive_sha)), "Digest format")
+
+          def check_metadata(run, workflow, jobs, artifact, sha, rid, attempt, release, aid, digest, event):
+              require(run["id"] == int(rid)
+                      and run["run_attempt"] == int(attempt)
+                      and run["head_sha"] == sha and run["head_branch"] == "main"
+                      and run["repository"]["id"] == REPO_ID
+                      and run["head_repository"]["id"] == REPO_ID
+                      and run["event"] == event
+                      and event in ("push", "workflow_dispatch")
+                      and run["status"] == "in_progress", "CI run provenance")
+              require(workflow["id"] == run["workflow_id"]
+                      and workflow["path"] == ".github/workflows/backend-ci.yml",
+                      "CI workflow provenance")
+              require(jobs["total_count"] == len(jobs["jobs"]) <= 100,
+                      "Job inventory incomplete")
+              matches = [j for j in jobs["jobs"] if j["name"] == "Backend CI"]
+              require(len(matches) == 1, "Unique CI job required")
+              job = matches[0]
+              require(job["run_id"] == int(rid) and job["head_sha"] == sha
+                      and job["status"] == "completed" and job["conclusion"] == "success",
+                      "CI job not successful")
+              for name in ("Verify backend release artifact",
+                           "Upload verified backend release artifact",
+                           "Verify backend artifact upload result"):
+                  steps = [s for s in job["steps"] if s["name"] == name]
+                  require(len(steps) == 1 and steps[0]["status"] == "completed"
+                          and steps[0]["conclusion"] == "success", "CI artifact gate failed")
+              source = artifact["workflow_run"]
+              require(artifact["id"] == int(aid)
+                      and artifact["name"] == "backend-" + release
+                      and artifact["expired"] is False
+                      and artifact["digest"] == "sha256:" + digest
+                      and 0 < artifact["size_in_bytes"] <= ZIP_LIMIT
+                      and source["id"] == int(rid) and source["repository_id"] == REPO_ID
+                      and source["head_repository_id"] == REPO_ID
+                      and source["head_branch"] == "main" and source["head_sha"] == sha,
+                      "Artifact identity or digest mismatch")
+
+          def copy_bounded(source, target, maximum):
+              count = 0
+              while True:
+                  chunk = source.read(1024 * 1024)
+                  if not chunk:
+                      return count
+                  count += len(chunk)
+                  require(count <= maximum, "Payload size exceeded")
+                  target.write(chunk)
+
+          def verify_zip(path, directory, release, digest):
+              require(0 < path.stat().st_size <= ZIP_LIMIT, "ZIP size")
+              require(hashlib.sha256(path.read_bytes()).hexdigest() == digest,
+                      "Downloaded ZIP digest mismatch")
+              archive = "backend-" + release + ".tar.gz"
+              limits = {archive: LIMIT, archive + ".sha256": 4096}
+              with zipfile.ZipFile(path) as bundle:
+                  items = bundle.infolist()
+                  require(len(items) == 2 and {i.filename for i in items} == set(limits),
+                          "ZIP inventory mismatch")
+                  for i in items:
+                      ftype = stat.S_IFMT(i.external_attr >> 16)
+                      require(i.orig_filename == i.filename and not i.is_dir()
+                              and ftype in (0, stat.S_IFREG) and not i.flag_bits & 1
+                              and i.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                              and 0 < i.file_size <= limits[i.filename], "Unsafe ZIP member")
+                      with bundle.open(i) as source, (directory / i.filename).open("xb") as target:
+                          require(copy_bounded(source, target, limits[i.filename]) == i.file_size,
+                                  "ZIP member size mismatch")
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          def main():
+              os.umask(0o077)
+              sha, rid, attempt = (os.environ[k] for k in
+                                    ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"))
+              release, aid, digest, archive_sha = (os.environ[k] for k in
+                  ("INPUT_RELEASE_ID", "INPUT_ARTIFACT_ID", "INPUT_ARTIFACT_DIGEST", "INPUT_ARCHIVE_SHA256"))
+              event = os.environ["GITHUB_EVENT_NAME"]
+              require(os.environ["GITHUB_REPOSITORY"] == REPO
+                      and os.environ["GITHUB_REPOSITORY_ID"] == str(REPO_ID)
+                      and os.environ["GITHUB_REF"] == "refs/heads/main"
+                      and event in ("push", "workflow_dispatch"), "Caller restriction")
+              require(attempt == "1", "Production deployment rerun blocked")
+              valid_inputs(sha, rid, attempt, release, aid, digest, archive_sha)
+              token = os.environ.pop("GH_TOKEN")
+              require(bool(token), "GitHub token missing")
+              opener = urllib.request.build_opener(NoRedirect())
+              base = f"https://api.github.com/repos/{REPO}/actions"
+              headers = {"Authorization": "Bearer " + token,
+                         "Accept": "application/vnd.github+json",
+                         "X-GitHub-Api-Version": "2022-11-28"}
+              def request(path):
+                  return urllib.request.Request(base + path, headers=headers)
+              def get(path):
+                  with opener.open(request(path), timeout=30) as response:
+                      raw = response.read(4 * 1024 * 1024 + 1)
+                      require(len(raw) <= 4 * 1024 * 1024, "API response size")
+                      return json.loads(raw)
+              run = get(f"/runs/{rid}")
+              wid = str(run["workflow_id"])
+              require(re.fullmatch(r"[1-9][0-9]{0,19}", wid), "Workflow ID")
+              workflow = get(f"/workflows/{wid}")
+              jobs = get(f"/runs/{rid}/attempts/{attempt}/jobs?per_page=100")
+              artifact = get(f"/artifacts/{aid}")
+              check_metadata(run, workflow, jobs, artifact, sha, rid, attempt,
+                             release, aid, digest, event)
+              print("CI provenance: PASS")
+              root = Path(os.environ["RUNNER_TEMP"]).resolve()
+              directory = Path(tempfile.mkdtemp(prefix="hobbystamp-cd-release.", dir=root))
+              try:
+                  with tempfile.TemporaryDirectory(prefix="hobbystamp-cd-zip.", dir=root) as scratch:
+                      try:
+                          with opener.open(request(f"/artifacts/{aid}/zip"), timeout=30):
+                              raise RuntimeError("Expected GitHub download redirect")
+                      except urllib.error.HTTPError as exc:
+                          require(exc.code == 302, "Artifact download redirect failed")
+                          url = exc.headers.get("Location", "")
+                          exc.close()
+                      parsed = urllib.parse.urlsplit(url)
+                      require(parsed.scheme == "https" and parsed.hostname
+                              and parsed.username is None and parsed.password is None,
+                              "Unsafe download URL")
+                      path = Path(scratch) / "artifact.zip"
+                      with opener.open(urllib.request.Request(url), timeout=60) as response, path.open("xb") as target:
+                          copy_bounded(response, target, ZIP_LIMIT)
+                      verify_zip(path, directory, release, digest)
+                  os.environ.update(RELEASE_DIRECTORY=str(directory), RELEASE_ID=release,
+                                    ARCHIVE_NAME=f"backend-{release}.tar.gz",
+                                    EXPECTED_ARCHIVE_SHA=archive_sha)
+                  verify_release()
+                  with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as file:
+                      file.write(f"release_id={release}\narchive_name=backend-{release}.tar.gz\n"
+                                 f"release_directory={directory}\narchive_sha256={archive_sha}\n"
+                                 "verified=true\n")
+                  print("CD artifact verification: PASS")
+              except BaseException:
+                  shutil.rmtree(directory)
+                  raise
+
+
+          def verify_release():
+              import datetime
+              import gzip
+              import hashlib
+              import json
+              import os
+              import re
+              import stat
+              import tarfile
+              from pathlib import Path
+
+              def require(condition, message):
+                  if not condition:
+                      raise RuntimeError(message)
+
+              def sha256(data):
+                  return hashlib.sha256(data).hexdigest()
+
+              def strict_json(raw):
+                  def unique_keys(pairs):
+                      result = {}
+                      for key, value in pairs:
+                          require(key not in result, "Duplicate JSON key")
+                          result[key] = value
+                      return result
+                  return json.loads(raw, object_pairs_hook=unique_keys)
+
+              directory = Path(os.environ["RELEASE_DIRECTORY"])
+              archive_name = os.environ["ARCHIVE_NAME"]
+
+              expected_release = (
+                  os.environ["GITHUB_SHA"][:12]
+                  + "-" + os.environ["GITHUB_RUN_ID"]
+                  + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
+              )
+
+              require(
+                  os.environ["RELEASE_ID"] == expected_release
+                  and archive_name == f"backend-{expected_release}.tar.gz",
+                  "Release identity mismatch",
+              )
+
+              require(
+                  not directory.is_symlink()
+                  and directory.resolve().parent
+                  == Path(os.environ["RUNNER_TEMP"]).resolve(),
+                  "Invalid artifact directory",
+              )
+
+              archive = directory / archive_name
+              checksum = directory / (archive_name + ".sha256")
+
+              require(
+                  {item.name for item in directory.iterdir()}
+                  == {archive.name, checksum.name},
+                  "Unexpected artifact inventory",
+              )
+
+              for path in (archive, checksum):
+                  require(
+                      stat.S_ISREG(path.lstat().st_mode)
+                      and not path.is_symlink(),
+                      "Unexpected artifact file type",
+                  )
+
+              require(
+                  0 < archive.stat().st_size <= 64 * 1024 * 1024,
+                  "Archive size limit exceeded",
+              )
+
+              archive_hash = sha256(archive.read_bytes())
+              require(archive_hash == os.environ["EXPECTED_ARCHIVE_SHA"], "CI archive SHA mismatch")
+
+              require(
+                  checksum.read_bytes()
+                  == f"{archive_hash}  {archive_name}\n".encode("ascii"),
+                  "External checksum mismatch",
+              )
+
+              gzip_bytes = 0
+
+              with gzip.open(archive, "rb") as stream:
+                  for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                      gzip_bytes += len(chunk)
+                      require(
+                          gzip_bytes <= 220 * 1024 * 1024,
+                          "Decompressed tar size limit exceeded",
+                      )
+
+              patterns = [
+                  r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b",
+                  r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----",
+                  r"\bgsk_[A-Za-z0-9]{20,}\b",
+                  r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b",
+                  r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",
+                  r"\bAIza[A-Za-z0-9_-]{35}\b",
+                  r"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b",
+                  r"(?i)\b(?:mysql|postgresql|postgres|mongodb(?:\+srv)?|redis|rediss)://[^/\s:@]+:[^/\s@]+@",
+                  r"\bxox[baprs]-[A-Za-z0-9-]{15,}\b",
+                  r"(?i)\bBearer[ \t]+[A-Za-z0-9._~-]{30,}",
+              ]
+
+              assignment = re.compile(
+                  r"""(?ix)\b(DB_PASSWORD|TEST_DB_PASSWORD|JWT_SECRET|TEST_JWT_SECRET|GROQ_API_KEY|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|CLIENT_SECRET|API_KEY|ACCESS_TOKEN|REFRESH_TOKEN)["']?\s*[:=]\s*(["'`])([^"'`\r\n]{4,})\2"""
+              )
+
+              compiled_patterns = [
+                  re.compile(pattern)
+                  for pattern in patterns
+              ]
+
+              forbidden = {
+                  "src", "tests", "test", "__tests__",
+                  "node_modules", "coverage", "fixtures",
+                  "mocks", "credentials", "secrets",
+                  "certificates", "private",
+                  "id_rsa", "id_ed25519",
+                  "credentials.json", "secrets.json",
+              }
+
+              allowed_root = {
+                  "package.json",
+                  "package-lock.json",
+                  "release-manifest.json",
+              }
+
+              contents = {}
+              folded_names = set()
+              total_bytes = 0
+              manifest = None
+              package = None
+              lock = None
+
+              with tarfile.open(archive, "r:gz") as bundle:
+                  for member in bundle:
+                      name = member.name
+                      parts = name.split("/")
+
+                      require(
+                          len(contents) < 10000,
+                          "Archive member limit exceeded",
+                      )
+
+                      require(
+                          member.isfile()
+                          and not member.issparse()
+                          and member.size >= 0,
+                          "Invalid archive member type",
+                      )
+
+                      require(
+                          member.uid == 0
+                          and member.gid == 0
+                          and member.mode == 0o644
+                          and member.mtime == 0
+                          and member.uname == ""
+                          and member.gname == "",
+                          "Unexpected archive metadata",
+                      )
+
+                      require(
+                          all(
+                              re.fullmatch(
+                                  r"[A-Za-z0-9_][A-Za-z0-9_.-]*",
+                                  part,
+                              )
+                              and not part.endswith(".")
+                              and part.lower() not in forbidden
+                              and not part.lower().endswith(
+                                  (".test.js", ".spec.js")
+                              )
+                              for part in parts
+                          ),
+                          "Unsafe archive path",
+                      )
+
+                      require(
+                          name in allowed_root
+                          or (
+                              name.startswith("dist/")
+                              and Path(name).suffix.lower()
+                              in {".js", ".cjs", ".mjs", ".json"}
+                          ),
+                          "Unexpected archive file",
+                      )
+
+                      require(
+                          name.casefold() not in folded_names,
+                          "Duplicate archive path",
+                      )
+
+                      folded_names.add(name.casefold())
+                      total_bytes += member.size
+
+                      require(
+                          total_bytes <= 200 * 1024 * 1024,
+                          "Archive content limit exceeded",
+                      )
+
+                      with bundle.extractfile(member) as handle:
+                          raw = handle.read()
+
+                      require(
+                          len(raw) == member.size,
+                          "Archive member size mismatch",
+                      )
+
+                      text = raw.decode("utf-8", errors="strict")
+
+                      require(
+                          not any(
+                              pattern.search(text)
+                              for pattern in compiled_patterns
+                          )
+                          and not assignment.search(text),
+                          "Potential sensitive content detected",
+                      )
+
+                      contents[name] = {
+                          "size": len(raw),
+                          "sha256": sha256(raw),
+                      }
+
+                      if name == "release-manifest.json":
+                          manifest = strict_json(raw)
+                      elif name == "package.json":
+                          package = strict_json(raw)
+                      elif name == "package-lock.json":
+                          lock = strict_json(raw)
+
+              require(
+                  allowed_root.issubset(contents)
+                  and "dist/server.js" in contents,
+                  "Required artifact files missing",
+              )
+
+              require(
+                  isinstance(manifest, dict)
+                  and set(manifest) == {
+                      "schemaVersion", "releaseId", "commitSha",
+                      "runId", "runAttempt", "builtAt",
+                      "nodeVersion", "npmVersion",
+                      "migrationCount", "lockfileSha256", "files",
+                  },
+                  "Manifest schema mismatch",
+              )
+
+              require(
+                  type(manifest["schemaVersion"]) is int
+                  and manifest["schemaVersion"] == 1
+                  and manifest["releaseId"] == expected_release
+                  and manifest["commitSha"] == os.environ["GITHUB_SHA"]
+                  and manifest["runId"] == os.environ["GITHUB_RUN_ID"]
+                  and manifest["runAttempt"] == os.environ["GITHUB_RUN_ATTEMPT"]
+                  and manifest["nodeVersion"] == "v22.23.2"
+                  and manifest["npmVersion"] == "10.9.8",
+                  "Manifest identity mismatch",
+              )
+
+              built_at = datetime.datetime.fromisoformat(
+                  manifest["builtAt"]
+              )
+
+              require(
+                  built_at.utcoffset() == datetime.timedelta(0),
+                  "Manifest timestamp is not UTC",
+              )
+
+              require(
+                  isinstance(package, dict)
+                  and isinstance(lock, dict)
+                  and lock.get("lockfileVersion") == 3,
+                  "Invalid dependency manifest",
+              )
+
+              lock_root = lock.get("packages", {}).get("")
+
+              require(
+                  isinstance(lock_root, dict),
+                  "Missing lockfile root package",
+              )
+
+              for field in (
+                  "name", "version", "dependencies",
+                  "devDependencies", "optionalDependencies",
+                  "peerDependencies",
+              ):
+                  require(
+                      package.get(field, {}) == lock_root.get(field, {}),
+                      "Dependency manifest mismatch",
+                  )
+
+              contents.pop("release-manifest.json")
+
+              entries = manifest["files"]
+
+              require(
+                  isinstance(entries, list)
+                  and len(entries) == len(contents),
+                  "Manifest inventory count mismatch",
+              )
+
+              require(
+                  all(
+                      isinstance(entry, dict)
+                      and set(entry) == {"path", "size", "sha256"}
+                      and isinstance(entry["path"], str)
+                      and type(entry["size"]) is int
+                      and entry["size"] >= 0
+                      and isinstance(entry["sha256"], str)
+                      and re.fullmatch(
+                          r"[0-9a-f]{64}", entry["sha256"]
+                      )
+                      for entry in entries
+                  ),
+                  "Invalid manifest entry",
+              )
+
+              paths = [entry["path"] for entry in entries]
+
+              require(
+                  len(set(paths)) == len(entries)
+                  and set(paths) == set(contents),
+                  "Manifest inventory mismatch",
+              )
+
+              for entry in entries:
+                  require(
+                      contents[entry["path"]] == {
+                          "size": entry["size"],
+                          "sha256": entry["sha256"],
+                      },
+                      "Manifest member verification failed",
+                  )
+
+              require(
+                  manifest["lockfileSha256"]
+                  == contents["package-lock.json"]["sha256"],
+                  "Lockfile checksum mismatch",
+              )
+
+              migrations = [
+                  name for name in contents
+                  if name.startswith("dist/migrations/")
+                  and name.endswith(".js")
+              ]
+
+              require(
+                  len(migrations) == 11
+                  and manifest["migrationCount"] == 11,
+                  "Migration count mismatch",
+              )
+
+              require(
+                  sum(
+                      name.endswith("/migration-data-source.js")
+                      for name in contents
+                  ) == 1,
+                  "Migration data source missing",
+              )
+
+              print("Release ID:", expected_release)
+              print("Archive SHA256:", archive_hash)
+              print("Archive bytes:", archive.stat().st_size)
+              print("Archive entries:", len(contents) + 1)
+              print("Uncompressed content bytes:", total_bytes)
+              print("Verified member hashes:", len(contents))
+              print("Compiled migrations:", len(migrations))
+              print("Gzip integrity: PASS")
+              print("Archive metadata: PASS")
+              print("Manifest UTC timestamp: PASS")
+              print("Dependency manifest: PASS")
+              print("Secret pattern categories: 11")
+              print("Generated test credential comparison: CI_ONLY")
+              print("Potential secret findings: 0")
+              print("Manifest integrity: PASS")
+              print("Independent artifact verification: PASS")
+
+          if __name__ == "__main__":
+              try:
+                  main()
+              except BaseException:
+                  raise SystemExit("CD artifact verification failed") from None
+          CD_PY
+
+      - name: Verify production AWS OIDC authentication
+        id: uploaded_release
+        timeout-minutes: 80
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          BACKEND_INSTANCE_ID: ${{ vars.BACKEND_INSTANCE_ID }}
+          DEPLOY_ENABLED: ${{ vars.BACKEND_DEPLOY_ENABLED }}
+          ARTIFACT_VERIFIED: ${{ steps.verified_artifact.outputs.verified }}
+          BACKEND_ARTIFACT_BUCKET: ${{ vars.BACKEND_ARTIFACT_BUCKET }}
+          VERIFIED_RELEASE_ID: ${{ steps.verified_artifact.outputs.release_id }}
+          VERIFIED_ARCHIVE_NAME: ${{ steps.verified_artifact.outputs.archive_name }}
+          VERIFIED_RELEASE_DIRECTORY: ${{ steps.verified_artifact.outputs.release_directory }}
+          VERIFIED_ARCHIVE_SHA256: ${{ steps.verified_artifact.outputs.archive_sha256 }}
+        run: |
+          set -Eeuo pipefail
+          set +x
+          umask 077
+          command -v aws >/dev/null
+          command -v python3 >/dev/null
+          python3 -B <<'OIDC_PY'
+          import datetime
+          import json
+          import re
+          import os
+          import pathlib
+          import subprocess
+          import tempfile
+          import urllib.parse
+          import urllib.request
+
+          class MainRefNoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          def verify_current_main(token):
+              e = os.environ
+              sha = e.get("GITHUB_SHA", "")
+              if not (e.get("GITHUB_REPOSITORY") == "YeJin-Kim-code/Hobby_madness_train"
+                      and e.get("GITHUB_REPOSITORY_ID") == "1236020737"
+                      and e.get("GITHUB_REF") == "refs/heads/main"
+                      and e.get("GITHUB_EVENT_NAME") in ("push", "workflow_dispatch")
+                      and e.get("DEPLOY_ENABLED") == "true"
+                      and e.get("GITHUB_RUN_ATTEMPT") == "1"
+                      and re.fullmatch(r"[a-f0-9]{40}", sha)
+                      and isinstance(token, str) and token.strip()):
+                  raise RuntimeError("Main freshness context rejected")
+              url = "https://api.github.com/repos/YeJin-Kim-code/Hobby_madness_train/git/ref/heads/main"
+              req = urllib.request.Request(url, method="GET", headers={
+                  "Authorization": "Bearer " + token,
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "Cache-Control": "no-cache",
+              })
+              try:
+                  opener = urllib.request.build_opener(MainRefNoRedirect())
+                  with opener.open(req, timeout=15) as response:
+                      if response.status != 200:
+                          raise ValueError("Unexpected status")
+                      raw = response.read(65537)
+                  if len(raw) > 65536:
+                      raise ValueError("Oversized response")
+                  data = json.loads(raw)
+                  obj = data["object"]
+                  if (data["ref"] != "refs/heads/main" or obj["type"] != "commit"
+                          or not re.fullmatch(r"[a-f0-9]{40}", obj["sha"])
+                          or obj["sha"] != sha):
+                      raise ValueError("Stale or invalid main")
+              except Exception:
+                  raise RuntimeError("Latest main verification failed; dispatch blocked") from None
+              print("LATEST_MAIN_SHA=PASS", flush=True)
+
+          EXPECTED_ACCOUNT = "719535286551"
+          EXPECTED_ROLE = "HobbyStampBackendDeployRole"
+          EXPECTED_REGION = "ap-northeast-2"
+          EXPECTED_INSTANCE = "i-0ee900f3c776318eb"
+
+          def require(condition, name):
+              if not condition:
+                  raise RuntimeError(name)
+              print(f"{name}: PASS", flush=True)
+
+          def aws_json(args, env):
+              result = subprocess.run(
+                  ["aws", "--no-cli-pager", "--region",
+                   EXPECTED_REGION, *args, "--output", "json"],
+                  env=env,
+                  capture_output=True,
+                  text=True,
+                  timeout=45,
+                  check=False,
+              )
+              if result.returncode != 0:
+                  raise RuntimeError(
+                      f"AWS API failed: {args[0]}/{args[1]}"
+                  )
+              return json.loads(result.stdout)
+
+          # Conditional release publication; credentials remain in the OIDC process.
+          import base64
+          import hashlib
+          import stat
+          import time
+
+          S3_BUCKET = "hobbystamp-backend-artifacts"
+          S3_ENDPOINT = "https://s3.ap-northeast-2.amazonaws.com"
+
+          class PublicationError(RuntimeError):
+              pass
+
+          def publication_check(ok, label):
+              if not ok:
+                  raise PublicationError(label)
+
+          def digest_bytes(data):
+              return base64.b64encode(hashlib.sha256(data).digest()).decode("ascii")
+
+          def safe_bytes(path, limit):
+              fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+              with os.fdopen(fd, "rb") as f:
+                  s = os.fstat(f.fileno())
+                  publication_check(stat.S_ISREG(s.st_mode) and s.st_uid == os.getuid()
+                                    and s.st_nlink == 1 and not s.st_mode & 0o077
+                                    and 0 < s.st_size <= limit, "Unsafe local artifact")
+                  data = f.read(limit + 1)
+                  publication_check(len(data) == s.st_size, "Artifact size changed")
+                  return data
+
+          def s3_request(env, expiration, op, key, args):
+              publication_check((expiration - datetime.datetime.now(
+                  datetime.timezone.utc)).total_seconds() >= 60, "Credential lifetime exhausted")
+              publication_check(op in ("put-object", "head-object", "get-object",
+                                       "get-object-tagging", "put-object-tagging"), "Unexpected S3 operation")
+              child = env.copy()
+              child.update(AWS_MAX_ATTEMPTS="1", AWS_RETRY_MODE="standard",
+                           AWS_CLI_ERROR_FORMAT="legacy")
+              try:
+                  r = subprocess.run(
+                      ["aws", "--no-cli-pager", "--region", EXPECTED_REGION,
+                       "--endpoint-url", S3_ENDPOINT, "--cli-connect-timeout", "10",
+                       "--cli-read-timeout", "35", "s3api", op, "--bucket", S3_BUCKET,
+                       "--key", key, "--expected-bucket-owner", EXPECTED_ACCOUNT,
+                       *args, "--output", "json"],
+                      env=child, capture_output=True, text=True, timeout=50, check=False)
+              except subprocess.TimeoutExpired:
+                  return "retry", None
+              if r.returncode:
+                  match = re.search(r"An error occurred \(([^)]+)\)", r.stderr)
+                  code = match.group(1) if match else ""
+                  if op == "put-object" and code in ("PreconditionFailed", "412"):
+                      return "exists", None
+                  if code in ("ConditionalRequestConflict", "409", "RequestTimeout",
+                              "RequestTimeoutException", "InternalError", "ServiceUnavailable",
+                              "SlowDown", "500", "503") or (not code and any(
+                      s in r.stderr for s in ("Could not connect to endpoint URL",
+                          "Read timeout on endpoint URL", "Connection was closed",
+                          "Connection reset by peer", "Connect timeout on endpoint URL"))):
+                      return "retry", None
+                  raise PublicationError("S3 request rejected: " + op)
+              result = json.loads(r.stdout)
+              publication_check(isinstance(result, dict), "Malformed S3 response")
+              return "ok", result
+
+          def remote_metadata(meta, payload):
+              version = meta.get("VersionId")
+              publication_check(isinstance(version, str) and version != "null"
+                                and re.fullmatch(r"[!-~]{1,1024}", version),
+                                "Missing object version")
+              publication_check(meta.get("ContentLength") == len(payload)
+                                and meta.get("ChecksumSHA256") == digest_bytes(payload)
+                                and meta.get("ServerSideEncryption") == "AES256",
+                                "Remote object metadata mismatch")
+              return version
+
+          def publish_release(session_env, expiration):
+              e = os.environ
+              publication_check(e.get("DEPLOY_ENABLED") == "true"
+                                and e.get("ARTIFACT_VERIFIED") == "true"
+                                and e.get("GITHUB_REPOSITORY_ID") == "1236020737"
+                                and e.get("GITHUB_REF") == "refs/heads/main"
+                                and e.get("GITHUB_EVENT_NAME") in ("push", "workflow_dispatch")
+                                and e.get("BACKEND_ARTIFACT_BUCKET") == S3_BUCKET,
+                                "S3 publication entry guard")
+              commit, run, attempt = (e[k] for k in
+                  ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"))
+              publication_check(re.fullmatch(r"[a-f0-9]{40}", commit)
+                                and all(re.fullmatch(r"[1-9][0-9]{0,19}", v)
+                                        for v in (run, attempt)), "Release identity format")
+              release = f"{commit[:12]}-{run}-{attempt}"
+              archive = f"backend-{release}.tar.gz"
+              expected = e["VERIFIED_ARCHIVE_SHA256"]
+              publication_check(e["VERIFIED_RELEASE_ID"] == release
+                                and e["VERIFIED_ARCHIVE_NAME"] == archive
+                                and re.fullmatch(r"[a-f0-9]{64}", expected),
+                                "Verified artifact identity")
+              directory = pathlib.Path(e["VERIFIED_RELEASE_DIRECTORY"])
+              parent = pathlib.Path(e["RUNNER_TEMP"]).resolve(strict=True)
+              s = directory.lstat()
+              publication_check(directory.parent == parent
+                                and directory.name.startswith("hobbystamp-cd-release.")
+                                and directory.resolve(strict=True) == directory
+                                and stat.S_ISDIR(s.st_mode) and s.st_uid == os.getuid()
+                                and not s.st_mode & 0o077, "Unsafe artifact directory")
+              checksum = archive + ".sha256"
+              publication_check({p.name for p in directory.iterdir()} == {archive, checksum},
+                                "Artifact inventory changed")
+              a = safe_bytes(directory / archive, 64 * 1024 * 1024)
+              c = safe_bytes(directory / checksum, 4096)
+              publication_check(hashlib.sha256(a).hexdigest() == expected
+                                and c == f"{expected}  {archive}\n".encode("ascii"),
+                                "Local artifact verification failed")
+              print("S3 local artifact verification: PASS", flush=True)
+              keys = [f"releases/{release}/{name}" for name in (archive, checksum)]
+              versions = []
+
+              def call(op, key, args):
+                  return s3_request(session_env, expiration, op, key, args)
+
+              def read(op, key, args):
+                  # Read retry is bounded; denied or missing objects are never treated as success.
+                  for i in range(3):
+                      status, data = call(op, key, args)
+                      if status == "ok":
+                          return data
+                      publication_check(status == "retry", "Unexpected read response")
+                      if i < 2:
+                          time.sleep(i + 1)
+                  raise PublicationError("S3 read retry exhausted")
+
+              def verify_tags(key, version):
+                  tags = read("get-object-tagging", key, [])
+                  tagset = tags.get("TagSet")
+                  publication_check(tags.get("VersionId") == version
+                                    and isinstance(tagset, list), "Object tag version mismatch")
+                  retention = [tag.get("Value") for tag in tagset
+                               if isinstance(tag, dict) and tag.get("Key") == "retention"]
+                  publication_check(len(retention) == 1
+                                    and retention[0] in ("standard", "current", "previous", "protected"),
+                                    "Unsafe retention tag")
+                  return retention[0]
+
+              with tempfile.TemporaryDirectory(prefix="hobbystamp-s3-", dir=parent) as tmp:
+                  root = pathlib.Path(tmp)
+                  for index, (key, payload, mime) in enumerate(zip(
+                          keys, (a, c), ("application/gzip", "text/plain"))):
+                      body = root / f"body-{index}"
+                      body.write_bytes(payload)
+                      body.chmod(0o600)
+                      args = ["--body", str(body), "--if-none-match", "*",
+                              "--checksum-algorithm", "SHA256", "--checksum-sha256",
+                              digest_bytes(payload), "--server-side-encryption", "AES256",
+                              "--content-type", mime, "--tagging", "retention=standard"]
+                      put_version = None
+                      for i in range(3):
+                          status, response = call("put-object", key, args)
+                          if status == "ok":
+                              put_version = response.get("VersionId")
+                              publication_check(isinstance(put_version, str)
+                                                and response.get("ChecksumSHA256") == digest_bytes(payload)
+                                                and response.get("ServerSideEncryption") == "AES256",
+                                                "Incomplete PUT evidence")
+                              break
+                          if status == "exists":
+                              break
+                          publication_check(status == "retry", "Unexpected PUT response")
+                          if i < 2:
+                              time.sleep(i + 1)
+                      # Even on an ambiguous final PUT result, only exact current-object evidence passes.
+                      meta = read("head-object", key, ["--checksum-mode", "ENABLED"])
+                      version = remote_metadata(meta, payload)
+                      publication_check(put_version is None or put_version == version,
+                                        "Uploaded object version changed")
+                      etag = meta.get("ETag")
+                      publication_check(isinstance(etag, str) and
+                                        re.fullmatch(r'"[a-fA-F0-9]{32}(?:-[0-9]+)?"', etag),
+                                        "Unexpected object ETag")
+                      downloaded = root / f"download-{index}"
+                      evidence = read("get-object", key, ["--checksum-mode", "ENABLED",
+                                          "--if-match", etag, str(downloaded)])
+                      publication_check(remote_metadata(evidence, payload) == version
+                                        and evidence.get("ETag") == etag
+                                        and safe_bytes(downloaded, len(payload)) == payload,
+                                        "Remote object bytes or version mismatch")
+                      retention = verify_tags(key, version)
+                      if put_version is not None:
+                          publication_check(retention == "standard", "New object tag changed")
+                      versions.append(version)
+                      print(f"S3 object {index + 1}/2 verified: PASS", flush=True)
+                  # Detect current version changes while the second object was being published.
+                  for key, payload, version in zip(keys, (a, c), versions):
+                      publication_check(remote_metadata(read("head-object", key,
+                                        ["--checksum-mode", "ENABLED"]), payload) == version,
+                                        "Release pair version changed")
+                      verify_tags(key, version)
+
+              with open(e["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                  f.write(f"release_id={release}\narchive_key={keys[0]}\nchecksum_key={keys[1]}\n"
+                          f"archive_sha256={expected}\narchive_version_id={versions[0]}\n"
+                          f"checksum_version_id={versions[1]}\nuploaded=true\n")
+              print("S3 conditional release publication: PASS", flush=True)
+              return {"release_id": release, "archive_sha256": expected,
+                      "keys": tuple(keys), "versions": tuple(versions)}
+
+          # Explicitly disabled until the version-tag IAM permissions have been approved.
+          RELEASE_PROTECTION_APPROVED = False
+          PROTECTED_RETENTION = ("current", "previous", "protected")
+
+          class ProtectionError(RuntimeError):
+              pass
+
+          def protection_check(ok, message):
+              if not ok:
+                  raise ProtectionError(message)
+
+          def protection_pair(published):
+              e = os.environ
+              sha, run = e.get("GITHUB_SHA", ""), e.get("GITHUB_RUN_ID", "")
+              protection_check(SSM_DISPATCH_ENABLED is True and RELEASE_PROTECTION_APPROVED is True
+                               and e.get("GITHUB_REPOSITORY_ID") == "1236020737"
+                               and e.get("GITHUB_REPOSITORY") == "YeJin-Kim-code/Hobby_madness_train"
+                               and e.get("GITHUB_REF") == "refs/heads/main"
+                               and e.get("GITHUB_EVENT_NAME") in ("push", "workflow_dispatch")
+                               and e.get("GITHUB_RUN_ATTEMPT") == "1"
+                               and e.get("DEPLOY_ENABLED") == "true"
+                               and e.get("ARTIFACT_VERIFIED") == "true"
+                               and e.get("AWS_REGION") == EXPECTED_REGION
+                               and e.get("AWS_ROLE_ARN") == f"arn:aws:iam::{EXPECTED_ACCOUNT}:role/{EXPECTED_ROLE}"
+                               and e.get("BACKEND_INSTANCE_ID") == EXPECTED_INSTANCE
+                               and e.get("BACKEND_ARTIFACT_BUCKET") == S3_BUCKET
+                               and re.fullmatch(r"[a-f0-9]{40}", sha)
+                               and re.fullmatch(r"[1-9][0-9]{0,19}", run), "Protection entry guard")
+              release = f"{sha[:12]}-{run}-1"
+              archive = f"backend-{release}.tar.gz"
+              key = f"releases/{release}/{archive}"
+              checksum = e.get("VERIFIED_ARCHIVE_SHA256", "")
+              protection_check(isinstance(published, dict)
+                               and published.get("release_id") == release == e.get("VERIFIED_RELEASE_ID")
+                               and published.get("archive_sha256") == checksum
+                               and re.fullmatch(r"[a-f0-9]{64}", checksum)
+                               and published.get("keys") == (key, key+".sha256"), "Protection receipt identity")
+              versions = published.get("versions")
+              protection_check(isinstance(versions, tuple) and len(versions) == 2
+                               and all(isinstance(v,str) and v != "null" and re.fullmatch(r"[!-~]{1,1024}",v)
+                                       for v in versions), "Protection version identity")
+              return tuple(zip(published["keys"], versions))
+
+          def protection_read(session, expiry, op, key, args):
+              for _ in range(3):
+                  result, data = s3_request(session, expiry, op, key, args)
+                  if result == "ok":
+                      return data
+                  protection_check(result == "retry", "Unexpected protection read state")
+              raise ProtectionError("Protection read retry exhausted")
+
+          def protection_tags(session, expiry, key, version):
+              data = protection_read(session, expiry, "get-object-tagging", key, ["--version-id="+version])
+              tags = data.get("TagSet")
+              protection_check(data.get("VersionId") == version and isinstance(tags,list)
+                               and len(tags) <= 10, "Protection tag version or inventory mismatch")
+              result = {}
+              for tag in tags:
+                  protection_check(isinstance(tag,dict) and set(tag)=={"Key","Value"}
+                                   and isinstance(tag["Key"],str) and isinstance(tag["Value"],str)
+                                   and tag["Key"] not in result, "Malformed or duplicate tag")
+                  result[tag["Key"]] = tag["Value"]
+              protection_check(result.get("retention") in ("standard", *PROTECTED_RETENTION),
+                               "Unknown retention tag")
+              return result
+
+          def protection_snapshot(session, expiry, published):
+              pair = protection_pair(published)
+              protection_check(session.get("AWS_REGION") == EXPECTED_REGION
+                               and all(session.get(k) for k in ("AWS_ACCESS_KEY_ID","AWS_SECRET_ACCESS_KEY","AWS_SESSION_TOKEN")),
+                               "Protection session invalid")
+              records = []
+              for key, version in pair:
+                  head = protection_read(session, expiry, "head-object", key, [])
+                  protection_check(head.get("VersionId") == version, "Current release version changed")
+                  records.append((key, version, protection_tags(session, expiry, key, version)))
+              return records
+
+          def protect_verified_release(session, expiry, published, command_id, duration):
+              protection_check(isinstance(command_id,str)
+                               and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",command_id)
+                               and command_id != "00000000-0000-0000-0000-000000000000"
+                               and type(duration) is int and 0 <= duration <= 3600,
+                               "Missing verified SSM success evidence")
+              records = protection_snapshot(session, expiry, published)
+              desired = []
+              for key, version, old in records:
+                  target = dict(old)
+                  if old["retention"] == "standard":
+                      target["retention"] = "protected"
+                  # Do not downgrade existing protected/current/previous tags.
+                  # S3 tag updates replace the full set and do not support CAS.
+                  protection_check(protection_tags(session,expiry,key,version)==old,
+                                   "Concurrent tag change before write")
+                  if target != old:
+                      tagset = {"TagSet":[{"Key":k,"Value":v} for k,v in sorted(target.items())]}
+                      result, response = s3_request(session,expiry,"put-object-tagging",key,
+                                 ["--version-id="+version,"--tagging",json.dumps(tagset,ensure_ascii=True)])
+                      protection_check(result in ("ok","retry"), "Unexpected tag write result")
+                      if result == "ok":
+                          protection_check(response.get("VersionId") in (None,version), "Tag write version mismatch")
+                      # Ambiguous writes are reconciled by readback, never resent.
+                  protection_check(protection_tags(session,expiry,key,version)==target,
+                                   "Tag protection not verified; manual reconciliation required")
+                  desired.append((key,version,target))
+              protection_check(protection_snapshot(session,expiry,published)==desired,
+                               "Final release pair protection mismatch")
+              with open(os.environ["GITHUB_OUTPUT"],"a",encoding="utf-8") as f:
+                  f.write("protection_verified=true\n")
+              print("Release pair protection: PASS",flush=True)
+
+          # SSM dispatch stays disabled until the separately approved activation step.
+          SSM_DISPATCH_ENABLED = False
+          SSM_DOCUMENT = "HobbyStampBackendDeploy"
+          SSM_DOCUMENT_VERSION = "1"
+          SSM_DOCUMENT_SHA256 = "e312b37447d7db34aa89af206c41b6b3e6a2c093df08e3e40d56d84456da5d43"
+          SSM_ENDPOINT = "https://ssm.ap-northeast-2.amazonaws.com"
+
+          class DispatchError(RuntimeError):
+              pass
+
+          def dispatch_check(ok, label):
+              if not ok:
+                  raise DispatchError(label)
+
+          def dispatch_release(session_env, expiration, published):
+              e = os.environ
+              dispatch_check(e.get("GITHUB_REPOSITORY_ID") == "1236020737"
+                             and e.get("GITHUB_REF") == "refs/heads/main"
+                             and e.get("GITHUB_EVENT_NAME") in ("push", "workflow_dispatch")
+                             and e.get("DEPLOY_ENABLED") == "true"
+                             and e.get("ARTIFACT_VERIFIED") == "true"
+                             and e.get("AWS_REGION") == EXPECTED_REGION
+                             and e.get("AWS_ROLE_ARN") == f"arn:aws:iam::{EXPECTED_ACCOUNT}:role/{EXPECTED_ROLE}"
+                             and e.get("BACKEND_INSTANCE_ID") == EXPECTED_INSTANCE
+                             and e.get("BACKEND_ARTIFACT_BUCKET") == S3_BUCKET,
+                             "SSM dispatch entry guard")
+              commit, run, attempt = (e.get(k, "") for k in
+                  ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"))
+              dispatch_check(attempt == "1", "Production deployment rerun blocked")
+              checksum = e.get("VERIFIED_ARCHIVE_SHA256", "")
+              dispatch_check(re.fullmatch(r"[a-f0-9]{40}", commit)
+                             and all(re.fullmatch(r"[1-9][0-9]{0,19}", v) for v in (run, attempt))
+                             and re.fullmatch(r"[a-f0-9]{64}", checksum),
+                             "SSM release input format")
+              release = f"{commit[:12]}-{run}-{attempt}"
+              archive = f"backend-{release}.tar.gz"
+              key = f"releases/{release}/{archive}"
+              dispatch_check(e.get("VERIFIED_RELEASE_ID") == release
+                             and e.get("VERIFIED_ARCHIVE_NAME") == archive
+                             and isinstance(published, dict)
+                             and published.get("release_id") == release
+                             and published.get("archive_sha256") == checksum
+                             and published.get("keys") == (key, key + ".sha256"),
+                             "SSM requires exact verified S3 release pair")
+              versions = published.get("versions")
+              dispatch_check(isinstance(versions, tuple) and len(versions) == 2
+                             and all(isinstance(v, str) and v != "null"
+                                     and re.fullmatch(r"[!-~]{1,1024}", v) for v in versions),
+                             "SSM requires both verified S3 versions")
+              if SSM_DISPATCH_ENABLED is not True:
+                  print("Production dispatch: BLOCKED", flush=True)
+                  return None
+              dispatch_check(session_env.get("AWS_REGION") == EXPECTED_REGION
+                             and all(session_env.get(k) for k in
+                                     ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"))
+                             and (expiration - datetime.datetime.now(datetime.timezone.utc)).total_seconds() >= 120,
+                             "SSM temporary credential guard")
+              parameters = {"Operation": ["deploy"], "CommitSha": [commit],
+                            "ReleaseId": [release], "ArchiveSha256": [checksum]}
+              child = session_env.copy()
+              # SendCommand has no client idempotency token. Never automatically resend.
+              child.update(AWS_MAX_ATTEMPTS="1", AWS_RETRY_MODE="standard",
+                           AWS_CLI_AUTO_PROMPT="off", AWS_PAGER="")
+              argv = ["aws", "--no-cli-pager", "--region", EXPECTED_REGION,
+                      "--endpoint-url", SSM_ENDPOINT,
+                      "--cli-connect-timeout", "10", "--cli-read-timeout", "35",
+                      "ssm", "send-command",
+                      "--document-name", SSM_DOCUMENT,
+                      "--document-version", SSM_DOCUMENT_VERSION,
+                      "--document-hash", SSM_DOCUMENT_SHA256,
+                      "--document-hash-type", "Sha256",
+                      "--instance-ids", EXPECTED_INSTANCE,
+                      "--parameters", json.dumps(parameters, separators=(",", ":")),
+                      "--comment", "HobbyStamp deploy " + release,
+                      "--timeout-seconds", "120",
+                      "--max-concurrency", "1", "--max-errors", "0", "--output", "json"]
+              try:
+                  response = subprocess.run(argv, env=child, capture_output=True,
+                                            text=True, timeout=50, check=False)
+                  dispatch_check(response.returncode == 0, "SSM acceptance unconfirmed; do not resend")
+                  result = json.loads(response.stdout)
+                  command = result.get("Command") if isinstance(result, dict) else None
+                  dispatch_check(isinstance(command, dict), "SSM response missing command; do not resend")
+                  command_id = command.get("CommandId")
+                  dispatch_check(isinstance(command_id, str)
+                                 and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", command_id)
+                                 and command_id != "00000000-0000-0000-0000-000000000000",
+                                 "SSM command ID invalid; do not resend")
+                  # Preserve the validated ID for manual reconciliation even if other evidence fails.
+                  print("SSM command ID:", command_id, flush=True)
+                  dispatch_check(command.get("DocumentName") == SSM_DOCUMENT
+                                 and command.get("DocumentVersion") in ("1", "")
+                                 and command.get("InstanceIds") == [EXPECTED_INSTANCE]
+                                 and command.get("Targets", []) == []
+                                 and command.get("Parameters") == parameters,
+                                 "SSM response identity mismatch; do not resend")
+                  with open(e["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                      f.write(f"command_id={command_id}\ncommand_dispatched=true\n")
+              except DispatchError:
+                  raise
+              except Exception:
+                  raise DispatchError("SSM acceptance unconfirmed; do not resend") from None
+              print("SSM command accepted: PASS (execution not verified)", flush=True)
+              return command_id
+
+          def mask(value):
+              if not isinstance(value, str) or not value:
+                  raise RuntimeError("Missing credential field")
+              print(f"::add-mask::{value}", flush=True)
+
+          # Delivery window (120 s), document execution window (3600 s), and 180 s evidence margin.
+          SSM_WAIT_SECONDS = 3900
+          SSM_PLUGIN = "guardedBackendOperation"
+
+          class InvocationError(RuntimeError):
+              pass
+
+          def invocation_check(ok, message):
+              if not ok:
+                  raise InvocationError(message)
+
+          def verify_deployment_summary(stdout, published):
+              # SSM returns only the first 24000 characters. Never accept a truncated summary.
+              invocation_check(isinstance(stdout, str) and len(stdout) < 24000,
+                               "Missing or possibly truncated deployment output")
+              lines = stdout.replace("\r\n", "\n").splitlines()
+              title = "===== Deployment Summary ====="
+              invocation_check(lines.count(title) == 1, "Missing or duplicate deployment summary")
+              tail = lines[lines.index(title)+1:]
+              expected = {"MODE": "deploy", "RESULT": "SUCCESS", "EXIT_CODE": "0",
+                          "FAILED_STAGE": "NOT_APPLICABLE", "COMMIT_SHA": os.environ["GITHUB_SHA"],
+                          "RELEASE_ID": published["release_id"], "ARCHIVE_SHA256": published["archive_sha256"],
+                          "ROLLBACK_STATUS": "NOT_REQUIRED"}
+              expected_keys = list(expected) + ["DURATION_SECONDS"]
+              invocation_check(len(tail) == len(expected_keys), "Incomplete or extra deployment summary fields")
+              for line, key in zip(tail, expected_keys):
+                  invocation_check(line.startswith(key + "="), "Unexpected deployment summary field")
+                  value = line[len(key)+1:]
+                  if key == "DURATION_SECONDS":
+                      invocation_check(re.fullmatch(r"0|[1-9][0-9]{0,5}", value) and int(value) <= 3600,
+                                       "Invalid deployment duration")
+                  else:
+                      invocation_check(value == expected[key], "Deployment summary mismatch: " + key)
+              return int(tail[-1].split("=",1)[1])
+
+          def wait_for_invocation(session_env, expiration, command_id, published, refresh_session):
+              invocation_check(SSM_DISPATCH_ENABLED is True and isinstance(command_id, str)
+                               and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", command_id)
+                               and command_id != "00000000-0000-0000-0000-000000000000",
+                               "Invalid or disabled invocation")
+              invocation_check(os.environ.get("GITHUB_REF") == "refs/heads/main"
+                               and os.environ.get("DEPLOY_ENABLED") == "true"
+                               and os.environ.get("ARTIFACT_VERIFIED") == "true"
+                               and os.environ.get("GITHUB_REPOSITORY_ID") == "1236020737"
+                               and os.environ.get("GITHUB_EVENT_NAME") in ("push", "workflow_dispatch")
+                               and os.environ.get("AWS_REGION") == EXPECTED_REGION
+                               and os.environ.get("AWS_ROLE_ARN") == f"arn:aws:iam::{EXPECTED_ACCOUNT}:role/{EXPECTED_ROLE}"
+                               and os.environ.get("BACKEND_INSTANCE_ID") == EXPECTED_INSTANCE
+                               and published.get("release_id") == os.environ.get("VERIFIED_RELEASE_ID")
+                               and published.get("archive_sha256") == os.environ.get("VERIFIED_ARCHIVE_SHA256"),
+                               "Invocation context mismatch")
+              start = time.monotonic()
+              deadline = start + SSM_WAIT_SECONDS
+              failures = 0
+              seen = False
+              last_status = None
+              pending = {"Pending": "Pending", "InProgress": "In Progress", "Delayed": "Delayed",
+                         "Cancelling": "Cancelling"}
+              failure_statuses = {"Cancelled", "TimedOut", "Failed"}
+              fatal_details = {"Delivery Timed Out", "Execution Timed Out", "Failed", "Cancelled",
+                               "Undeliverable", "Terminated", "Invalid Platform", "Access Denied"}
+              argv = ["aws", "--no-cli-pager", "--region", EXPECTED_REGION, "--endpoint-url", SSM_ENDPOINT,
+                      "--cli-connect-timeout", "10", "--cli-read-timeout", "35",
+                      "ssm", "get-command-invocation", "--command-id", command_id,
+                      "--instance-id", EXPECTED_INSTANCE, "--plugin-name", SSM_PLUGIN, "--output", "json"]
+              def remaining():
+                  return deadline - time.monotonic()
+              def ensure_time():
+                  invocation_check(remaining() > 0, "Local SSM wait timed out; remote outcome unknown; do not resend")
+              def pause():
+                  ensure_time()
+                  time.sleep(min(5, remaining()))
+              while True:
+                  ensure_time()
+                  if (expiration - datetime.datetime.now(datetime.timezone.utc)).total_seconds() < 120:
+                      invocation_check(remaining() >= 120, "Insufficient time for credential refresh; outcome unknown")
+                      try:
+                          new_env, new_expiration = refresh_session()
+                          invocation_check(new_env.get("AWS_REGION") == EXPECTED_REGION
+                                           and all(new_env.get(k) for k in
+                                               ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"))
+                                           and (new_expiration - datetime.datetime.now(datetime.timezone.utc)).total_seconds() >= 600,
+                                           "Invalid refreshed OIDC credentials")
+                          session_env.clear()
+                          session_env.update(new_env)
+                          new_env.clear()
+                          expiration = new_expiration
+                          print("Polling OIDC credentials renewed: PASS", flush=True)
+                      except Exception:
+                          raise InvocationError("OIDC refresh failed; remote outcome unknown; do not resend") from None
+                  ensure_time()
+                  invocation_check(session_env.get("AWS_REGION") == EXPECTED_REGION
+                                   and all(session_env.get(k) for k in
+                                       ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")),
+                                   "Missing authenticated polling session")
+                  child = session_env.copy()
+                  child.update(AWS_MAX_ATTEMPTS="1", AWS_RETRY_MODE="standard",
+                               AWS_CLI_ERROR_FORMAT="legacy", AWS_CLI_AUTO_PROMPT="off", AWS_PAGER="")
+                  data = None
+                  retry = False
+                  try:
+                      response = subprocess.run(argv, env=child, capture_output=True, text=True,
+                                                timeout=min(50, remaining()), check=False)
+                  except (subprocess.TimeoutExpired, OSError):
+                      retry = True
+                  else:
+                      if response.returncode:
+                          match = re.search(r"An error occurred \(([^)]+)\)", response.stderr)
+                          error = match.group(1) if match else ""
+                          if error == "InvocationDoesNotExist":
+                              invocation_check(not seen and time.monotonic()-start < 90,
+                                               "SSM invocation not found; remote outcome unknown")
+                              pause()
+                              continue
+                          retry = error in ("ThrottlingException", "Throttling", "TooManyRequestsException",
+                                            "InternalServerError", "InternalError", "ServiceUnavailable",
+                                            "RequestTimeout", "RequestTimeoutException") or (
+                              not error and any(x in response.stderr for x in
+                                  ("Could not connect to endpoint URL", "Read timeout on endpoint URL",
+                                   "Connection was closed", "Connection reset by peer", "Connect timeout on endpoint URL")))
+                          invocation_check(retry, "SSM status request rejected; remote outcome unknown")
+                      else:
+                          try:
+                              data = json.loads(response.stdout)
+                          except (ValueError, TypeError):
+                              raise InvocationError("Malformed SSM invocation response") from None
+                  ensure_time()
+                  if retry:
+                      failures += 1
+                      invocation_check(failures <= 5, "SSM status retry budget exhausted; remote outcome unknown")
+                      pause()
+                      continue
+                  failures = 0
+                  invocation_check(isinstance(data, dict) and data.get("CommandId") == command_id
+                                   and data.get("InstanceId") == EXPECTED_INSTANCE
+                                   and data.get("DocumentName") == SSM_DOCUMENT
+                                   and data.get("DocumentVersion") == SSM_DOCUMENT_VERSION
+                                   and data.get("PluginName") == SSM_PLUGIN,
+                                   "SSM invocation identity mismatch")
+                  seen = True
+                  status, details = data.get("Status"), data.get("StatusDetails")
+                  invocation_check(isinstance(status,str) and isinstance(details,str), "Missing SSM status")
+                  if status in failure_statuses or details in fatal_details:
+                      # Never print raw remote failure output, and never resend/cancel here.
+                      safe_status = status if status in failure_statuses else "Failed"
+                      safe_detail = details if details in fatal_details else "Unknown"
+                      raise InvocationError("SSM terminal failure: " + safe_status + " / " + safe_detail)
+                  if status == "Success":
+                      invocation_check(details == "Success" and type(data.get("ResponseCode")) is int
+                                       and data["ResponseCode"] == 0,
+                                       "SSM success evidence inconsistent")
+                      duration = verify_deployment_summary(data.get("StandardOutputContent"), published)
+                      ensure_time()
+                      with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                          f.write(f"deployment_verified=true\ndeployment_duration_seconds={duration}\n")
+                      print("SSM deployment completion and release identity: PASS", flush=True)
+                      return duration
+                  invocation_check(status in pending and details == pending[status], "Unexpected SSM invocation status")
+                  if status != last_status:
+                      print("SSM invocation state:", status, flush=True)
+                      last_status = status
+                  pause()
+
+          def issue_oidc_session(base_env, root, session_name):
+              request_url = os.environ[
+                  "ACTIONS_ID_TOKEN_REQUEST_URL"
+              ]
+              request_token = os.environ[
+                  "ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+              ]
+
+              parsed = urllib.parse.urlsplit(request_url)
+
+              require(
+                  parsed.scheme == "https"
+                  and parsed.hostname is not None
+                  and parsed.hostname.endswith(
+                      ".actions.githubusercontent.com"
+                  )
+                  and parsed.username is None
+                  and parsed.password is None,
+                  "OIDC request endpoint",
+              )
+
+              query = [
+                  (key, value)
+                  for key, value in urllib.parse.parse_qsl(
+                      parsed.query, keep_blank_values=True
+                  )
+                  if key != "audience"
+              ]
+
+              query.append(
+                  ("audience", "sts.amazonaws.com")
+              )
+
+              url = urllib.parse.urlunsplit(
+                  parsed._replace(
+                      query=urllib.parse.urlencode(query)
+                  )
+              )
+
+              class NoRedirect(urllib.request.HTTPRedirectHandler):
+                  def redirect_request(self, *args, **kwargs):
+                      raise RuntimeError("OIDC redirect blocked")
+
+              request = urllib.request.Request(
+                  url,
+                  headers={
+                      "Authorization": f"Bearer {request_token}",
+                      "Accept": "application/json",
+                  },
+              )
+
+              opener = urllib.request.build_opener(NoRedirect())
+
+              with opener.open(request, timeout=20) as response:
+                  token = json.load(response)["value"]
+
+              mask(token)
+
+              require(
+                  len(token.split(".")) == 3,
+                  "OIDC token received",
+              )
+
+              token_path = root / "oidc-token"
+              token_path.write_text(token, encoding="utf-8")
+              token_path.chmod(0o600)
+
+              assumed = aws_json(
+                  [
+                      "sts",
+                      "assume-role-with-web-identity",
+                      "--role-arn",
+                      os.environ["AWS_ROLE_ARN"],
+                      "--role-session-name",
+                      session_name,
+                      "--web-identity-token",
+                      "file://" + str(token_path),
+                      "--duration-seconds",
+                      "900",
+                  ],
+                  base_env,
+              )
+
+              token_path.unlink()
+
+              credentials = assumed["Credentials"]
+
+              for key in (
+                  "AccessKeyId",
+                  "SecretAccessKey",
+                  "SessionToken",
+              ):
+                  mask(credentials[key])
+
+              session_env = base_env.copy()
+
+              session_env.update({
+                  "AWS_ACCESS_KEY_ID":
+                      credentials["AccessKeyId"],
+                  "AWS_SECRET_ACCESS_KEY":
+                      credentials["SecretAccessKey"],
+                  "AWS_SESSION_TOKEN":
+                      credentials["SessionToken"],
+              })
+
+              print("OIDC STS exchange: PASS")
+              print("Requested credential duration: 900 seconds")
+
+              identity = aws_json(
+                  ["sts", "get-caller-identity"],
+                  session_env,
+              )
+
+              expected_arn = (
+                  f"arn:aws:sts::{EXPECTED_ACCOUNT}:"
+                  f"assumed-role/{EXPECTED_ROLE}/{session_name}"
+              )
+
+              require(
+                  identity["Account"] == EXPECTED_ACCOUNT,
+                  "Expected AWS account",
+              )
+
+              require(
+                  identity["Arn"] == expected_arn,
+                  "Expected production assumed role",
+              )
+
+              expiration = datetime.datetime.fromisoformat(
+                  credentials["Expiration"].replace("Z", "+00:00")
+              )
+              remaining = (
+                  expiration - datetime.datetime.now(datetime.timezone.utc)
+              ).total_seconds()
+              require(0 < remaining <= 960, "Temporary credential expiration")
+              require(remaining >= 600, "Sufficient credential lifetime")
+
+              print("Production identity verified: PASS")
+              credentials.clear()
+              assumed.clear()
+              return session_env, expiration
+
+          try:
+              require(
+                  os.environ.get("GITHUB_REPOSITORY_ID") == "1236020737"
+                  and os.environ.get("GITHUB_REF") == "refs/heads/main"
+                  and os.environ.get("GITHUB_EVENT_NAME") in ("push", "workflow_dispatch")
+                  and os.environ.get("DEPLOY_ENABLED") == "true"
+                  and os.environ.get("ARTIFACT_VERIFIED") == "true",
+                  "Production authentication entry guard",
+              )
+
+              require(
+                  os.environ.get("AWS_REGION") == EXPECTED_REGION
+                  and os.environ.get("AWS_ROLE_ARN")
+                  == f"arn:aws:iam::{EXPECTED_ACCOUNT}:role/{EXPECTED_ROLE}"
+                  and os.environ.get("BACKEND_INSTANCE_ID") == EXPECTED_INSTANCE,
+                  "Exact production configuration",
+              )
+
+              require(
+                  all(not os.environ.get(key) for key in (
+                      "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
+                      "AWS_SESSION_TOKEN", "AWS_PROFILE",
+                      "AWS_DEFAULT_PROFILE", "AWS_WEB_IDENTITY_TOKEN_FILE",
+                      "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+                      "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+                  )),
+                  "No existing AWS credentials",
+              )
+
+              if SSM_DISPATCH_ENABLED is True:
+                  protection_check(RELEASE_PROTECTION_APPROVED is True,
+                                   "Version-tag permissions not approved; deployment blocked")
+              github_token = os.environ.pop("GH_TOKEN", "")
+              verify_current_main(github_token)
+
+              session_name = (
+                  "hobbystamp-cd-"
+                  + os.environ["GITHUB_RUN_ID"]
+                  + "-"
+                  + os.environ["GITHUB_RUN_ATTEMPT"]
+              )
+
+              base_env = {
+                  key: value
+                  for key, value in os.environ.items()
+                  if not key.startswith("AWS_")
+                  and key not in (
+                      "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+                      "ACTIONS_ID_TOKEN_REQUEST_URL",
+                  )
+              }
+
+              base_env.update({
+                  "AWS_REGION": EXPECTED_REGION,
+                  "AWS_DEFAULT_REGION": EXPECTED_REGION,
+                  "AWS_EC2_METADATA_DISABLED": "true",
+                  "AWS_PAGER": "",
+                  "AWS_CLI_AUTO_PROMPT": "off",
+                  "AWS_STS_REGIONAL_ENDPOINTS": "regional",
+              })
+
+              with tempfile.TemporaryDirectory(
+                  prefix="hobbystamp-oidc-"
+              ) as temp:
+                  root = pathlib.Path(temp)
+
+                  empty_config = root / "config"
+                  empty_credentials = root / "credentials"
+
+                  empty_config.touch(mode=0o600)
+                  empty_credentials.touch(mode=0o600)
+
+                  base_env["AWS_CONFIG_FILE"] = str(empty_config)
+                  base_env["AWS_SHARED_CREDENTIALS_FILE"] = str(
+                      empty_credentials
+                  )
+
+                  session_env, expiration = issue_oidc_session(base_env, root, session_name)
+                  print("Production identity verified: PASS")
+                  published = publish_release(session_env, expiration)
+                  if SSM_DISPATCH_ENABLED is True:
+                      protection_snapshot(session_env, expiration, published)
+                  verify_current_main(github_token)
+                  command_id = dispatch_release(session_env, expiration, published)
+                  deployment_verified = False
+                  if command_id is not None:
+                      duration = wait_for_invocation(session_env, expiration, command_id, published,
+                          lambda: issue_oidc_session(base_env, root, session_name))
+                      deployment_verified = True
+                      # Polling may have consumed/renewed credentials; obtain a fresh bounded session.
+                      session_env.clear()
+                      try:
+                          tag_session, tag_expiry = issue_oidc_session(base_env, root, session_name)
+                          try:
+                              protect_verified_release(tag_session, tag_expiry, published, command_id, duration)
+                          finally:
+                              tag_session.clear()
+                      except Exception:
+                          raise ProtectionError("Post-deployment protection not verified") from None
+                  print("AWS credential persistence: NONE")
+                  session_env.clear()
+
+              print("OIDC temporary token file removed: PASS")
+              print("OIDC authentication: PASS")
+              print("Production authentication verification: PASS")
+              print("SSM commands dispatched:", int(command_id is not None))
+              print("Production deployments verified:", int(deployment_verified))
+
+          except ProtectionError:
+              print("::error::Release protection not confirmed; deployment may already be live; do not resend", flush=True)
+              raise SystemExit(1)
+          except InvocationError as error:
+              print("::error::SSM completion failed: " + str(error), flush=True)
+              raise SystemExit(1)
+          except DispatchError as error:
+              print("::error::SSM dispatch failed: " + str(error), flush=True)
+              raise SystemExit(1)
+          except PublicationError as error:
+              print("::error::S3 publication failed: " + str(error), flush=True)
+              raise SystemExit(1)
+          except Exception as error:
+              print(
+                  "::error::AWS production authentication failed: "
+                  + type(error).__name__,
+                  flush=True,
+              )
+              raise SystemExit(1)
+          OIDC_PY
+
+      - name: Block incomplete production deployment
+        timeout-minutes: 1
+        run: |
+          set -Eeuo pipefail
+          set +x
+
+          echo "::error::Production CD implementation is incomplete"
+          echo "PRODUCTION_DISPATCH=BLOCKED"
+          exit 1
+
+      - name: Record production deploy result
+        if: ${{ always() }}
+        timeout-minutes: 1
+        env:
+          SUMMARY_MODE: deploy
+          SUMMARY_JOB: ${{ job.status }}
+          SUMMARY_STEP: ${{ steps.uploaded_release.outcome }}
+          SUMMARY_COMMAND: ${{ steps.uploaded_release.outputs.command_id }}
+          SUMMARY_VERIFIED: ${{ steps.uploaded_release.outputs.deployment_verified }}
+          SUMMARY_DURATION: ${{ steps.uploaded_release.outputs.deployment_duration_seconds }}
+          SUMMARY_PROTECTED: ${{ steps.uploaded_release.outputs.protection_verified }}
+          SUMMARY_RELEASE: ${{ steps.uploaded_release.outputs.release_id }}
+          SUMMARY_SHA: ${{ steps.uploaded_release.outputs.archive_sha256 }}
+          SUMMARY_ARCHIVE_VERSION: ${{ steps.uploaded_release.outputs.archive_version_id }}
+          SUMMARY_CHECKSUM_VERSION: ${{ steps.uploaded_release.outputs.checksum_version_id }}
+        run: |
+          set -Eeuo pipefail
+          set +x
+          python3 -B <<'SUMMARY_PY'
+          import os, re, urllib.parse
+
+          def value(name, pattern):
+              x = os.environ.get(name,"")
+              return x if re.fullmatch(pattern,x) else "not confirmed"
+
+          def render():
+              e = os.environ
+              mode = e["SUMMARY_MODE"]
+              verified = e.get("SUMMARY_VERIFIED") == "true"
+              protected = e.get("SUMMARY_PROTECTED") == "true"
+              rows = [
+                  ("Operation",mode),
+                  ("Workflow commit",value("GITHUB_SHA",r"[a-f0-9]{40}")),
+                  ("Run ID",value("GITHUB_RUN_ID",r"[1-9][0-9]{0,19}")),
+                  ("Attempt",value("GITHUB_RUN_ATTEMPT",r"[1-9][0-9]{0,19}")),
+                  ("Job status",value("SUMMARY_JOB",r"success|failure|cancelled|skipped")),
+                  ("Operation step",value("SUMMARY_STEP",r"success|failure|cancelled|skipped")),
+                  ("SSM command ID",value("SUMMARY_COMMAND",r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")),
+                  ("SSM operation verified","YES" if verified else "NOT CONFIRMED"),
+                  ("Duration (seconds)",value("SUMMARY_DURATION",r"0|[1-9][0-9]{0,5}"))
+              ]
+              if mode == "deploy":
+                  rows += [
+                      ("Release ID",value("SUMMARY_RELEASE",r"[a-f0-9]{12}-[1-9][0-9]{0,19}-[1-9][0-9]{0,19}")),
+                      ("Archive SHA256",value("SUMMARY_SHA",r"[a-f0-9]{64}"))
+                  ]
+                  for label,key in (("Archive version ID","SUMMARY_ARCHIVE_VERSION"),
+                                    ("Checksum version ID","SUMMARY_CHECKSUM_VERSION")):
+                      version=value(key,r"[!-~]{1,1024}")
+                      rows.append((label,urllib.parse.quote(version,safe="-_.~") if version!="not confirmed" else version))
+                  rows.append(("Release protection","VERIFIED" if verified and protected else "NOT CONFIRMED"))
+                  if verified and not protected:
+                      rows.append(("Attention","Deployment verified; protection not confirmed. Reconcile without resending."))
+              else:
+                  rows.append(("Release protection","UNCHANGED; rollback target version not supplied by SSM"))
+              if not verified:
+                  rows.append(("Attention","Execution not confirmed; inspect command and service before any retry."))
+              return "## Backend production "+mode+"\n\n| Field | Result |\n| --- | --- |\n"+"".join(
+                  "| "+key+" | "+val+" |\n" for key,val in rows)
+
+          if __name__ == "__main__":
+              with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as f:
+                  f.write(render())
+          SUMMARY_PY

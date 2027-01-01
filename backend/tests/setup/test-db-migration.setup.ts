@@ -1,7 +1,7 @@
+import { loadTestEnvironment, createTestDatabaseTls } from "./test-env.setup";
 import "reflect-metadata";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { parse } from "dotenv";
 import { DataSource } from "typeorm";
 import type { MigrationInterface } from "typeorm";
 
@@ -56,11 +56,7 @@ function loadMigrations(): MigrationClass[] {
 }
 
 export async function initializeTestMigrations() {
-  const raw = parse(
-    readFileSync(
-      resolve(process.cwd(), ".env.test")
-    )
-  );
+  const raw = loadTestEnvironment();
 
   const env = parseTestEnvironment(raw);
 
@@ -83,12 +79,7 @@ export async function initializeTestMigrations() {
     username: env.TEST_DB_USERNAME,
     password: env.TEST_DB_PASSWORD,
 
-    ssl: {
-      ca: readFileSync(
-        "C:/ProgramData/MySQL/MySQL Server 8.0/Data/ca.pem"
-      ),
-      rejectUnauthorized: true
-    },
+    ssl: createTestDatabaseTls(raw),
 
     synchronize: false,
     dropSchema: false,
@@ -157,7 +148,7 @@ export async function initializeTestMigrations() {
       "CURRENT_USER() AS accountName"
     );
 
-    assertSafeConnectedDatabase(identity);
+    assertSafeConnectedDatabase(identity, raw);
 
     const history = await source.query(
       "SELECT name FROM migrations ORDER BY id"

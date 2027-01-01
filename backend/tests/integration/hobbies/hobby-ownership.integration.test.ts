@@ -1,3 +1,5 @@
+import { getAllowedTestDatabaseAccounts } from "../../setup/test-db-safety.setup";
+import { loadTestEnvironment } from "../../setup/test-env.setup";
 import { useRealTestApplication } from "../../helpers/real-app.helper";
 import { createUserFixture } from "../../fixtures/user.factory";
 import { extractAccessToken } from "../../helpers/auth-cookie.helper";
@@ -46,10 +48,7 @@ describe("Hobby ownership and invalid identifiers", () => {
 
     expect(rows[0]?.db).toBe("hobbystamp_test");
 
-    expect([
-      "hobbystamp_test_user@localhost",
-      "hobbystamp_test_user@127.0.0.1"
-    ]).toContain(rows[0]?.account);
+    expect(getAllowedTestDatabaseAccounts(loadTestEnvironment())).toContain(rows[0]?.account);
   }
 
   function repository() {
