@@ -2,7 +2,7 @@ from fixture import *
 import datetime, fcntl, gzip, hashlib, io, json, re, signal, tarfile, time
 P=pathlib.Path
 source=P("/source/deploy-backend.sh")
-expected="30883ccba5b2e39f7126ef058db33a6aa23fe57d3f112c7d3d917e15098c1a5d"
+expected="fe0e9efdf970686a6f665064101972f709aa682e266ec809b78cbbbd845bb702"
 def sha(b): return hashlib.sha256(b).hexdigest()
 def ck(ok,label):
     if not ok: raise RuntimeError(label)
@@ -14,7 +14,7 @@ def run(*a,**k): return subprocess.run(a,capture_output=True,text=True,timeout=1
 os.umask(0o077)
 ck(os.geteuid()==1000 and sha(source.read_bytes())==expected,"Source and isolated UID")
 src=source.read_text()
-ck(src.endswith("stage_begin implementation_pending\n\n# No operational command is enabled at this implementation stage.\nfail 10 implementation_pending\n"),"Production gate")
+ck(src.endswith('case "$mode" in\n    deploy)\n        download_release_artifacts\n        verify_release_artifacts\n        prepare_release_directory\n        install_release_dependencies\n        connect_release_configuration\n        execute_release_migrations\n        record_release_transition\n        switch_current_release\n        switch_backend_process\n        verify_backend_health\n        [[ "$health_ready" == 1 ]] || fail 70 internal_error\n        ;;\n    rollback)\n        rollback_previous_release\n        [[ "$rollback_status" == SUCCESS ]] || fail 20 manual_rollback\n        ;;\n    *)\n        fail 2 command_dispatch\n        ;;\nesac\nexit 0\n'),"Active production entrypoint")
 r=run("bash","-n",str(source));ck(r.returncode==0 and not r.stderr,"Original Bash syntax")
 home=workspace();root=home/".hobbystamp-deploy";state=root/"state";current=root/"current"
 pmhome=home/".pm2";config=root/"shared/ecosystem.config.cjs";initial=state/"initial-rollback.json"
@@ -158,25 +158,11 @@ for(let i=0;i<11;i++)console.log("APPLIED: Fixture"+(1796796137112+i));
         short=rep(rep(rep(body,"TOTAL_SECONDS=60.0","TOTAL_SECONDS=10.0"),"REQUEST_SECONDS=3.0","REQUEST_SECONDS=1.0"),"RETRY_SECONDS=2.0","RETRY_SECONDS=0.2")
         short=rep(short,"PORT=3000","PORT="+str(port))
         compile(short,tag,"exec");f=rep(f,body,short)
-    tail="stage_begin implementation_pending\n\n# No operational command is enabled at this implementation stage.\nfail 10 implementation_pending\n"
-    f=rep(f,tail,'''[[ "$mode" == deploy ]] || fail 10 implementation_pending
-download_release_artifacts
-verify_release_artifacts
-prepare_release_directory
-install_release_dependencies
-connect_release_configuration
-execute_release_migrations
-record_release_transition
-switch_current_release
-switch_backend_process
-verify_backend_health
-[[ "$health_ready" == 1 ]] || fail 70 internal_error
-exit 0
-''')
+    ck(f.endswith('case "$mode" in\n    deploy)\n        download_release_artifacts\n        verify_release_artifacts\n        prepare_release_directory\n        install_release_dependencies\n        connect_release_configuration\n        execute_release_migrations\n        record_release_transition\n        switch_current_release\n        switch_backend_process\n        verify_backend_health\n        [[ "$health_ready" == 1 ]] || fail 70 internal_error\n        ;;\n    rollback)\n        rollback_previous_release\n        [[ "$rollback_status" == SUCCESS ]] || fail 20 manual_rollback\n        ;;\n    *)\n        fail 2 command_dispatch\n        ;;\nesac\nexit 0\n'),"Actual production entrypoint preserved in fixture")
     fixture=home/"dispatch.sh";put(fixture,f)
     r=run("bash","-n",str(fixture));ck(r.returncode==0 and not r.stderr,"Fixture Bash syntax")
     baseline=protected_bytes()
-    print("Pinned source and fixture-only dispatch: PASS",flush=True)
+    print("Pinned source and actual entrypoint preserved: PASS",flush=True)
     prior=legacy;pid=old.pid;previous_record=None;completed=[]
     for idx,c in enumerate(("a","b"),1):
         commit=c*40;rid=commit[:12]+"-"+str(12345+idx)+"-1";target=root/"releases"/rid;name="backend-"+rid+".tar.gz"

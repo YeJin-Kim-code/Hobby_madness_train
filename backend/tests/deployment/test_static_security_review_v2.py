@@ -8,7 +8,7 @@ source = pathlib.Path("/source/deploy-backend.sh")
 raw = source.read_bytes()
 code = raw.decode("utf-8")
 
-expected = "30883ccba5b2e39f7126ef058db33a6aa23fe57d3f112c7d3d917e15098c1a5d"
+expected = "fe0e9efdf970686a6f665064101972f709aa682e266ec809b78cbbbd845bb702"
 
 def check(ok, label):
     if not ok:
@@ -254,9 +254,9 @@ check("LOCK_SH" in code and "LOCK_EX" in code,
 
 check(
     code.rstrip().endswith(
-        "fail 10 implementation_pending"
+        'case "$mode" in\n    deploy)\n        download_release_artifacts\n        verify_release_artifacts\n        prepare_release_directory\n        install_release_dependencies\n        connect_release_configuration\n        execute_release_migrations\n        record_release_transition\n        switch_current_release\n        switch_backend_process\n        verify_backend_health\n        [[ "$health_ready" == 1 ]] || fail 70 internal_error\n        ;;\n    rollback)\n        rollback_previous_release\n        [[ "$rollback_status" == SUCCESS ]] || fail 20 manual_rollback\n        ;;\n    *)\n        fail 2 command_dispatch\n        ;;\nesac\nexit 0'
     ),
-    "Production deployment remains disabled"
+    "Exact activated production entrypoint preserved"
 )
 
 check(

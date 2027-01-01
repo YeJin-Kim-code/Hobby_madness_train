@@ -943,8 +943,8 @@ jobs:
               return {"release_id": release, "archive_sha256": expected,
                       "keys": tuple(keys), "versions": tuple(versions)}
 
-          # Explicitly disabled until the version-tag IAM permissions have been approved.
-          RELEASE_PROTECTION_APPROVED = False
+          # Version-tag IAM permissions approved; production job still requires the deployment variable.
+          RELEASE_PROTECTION_APPROVED = True
           PROTECTED_RETENTION = ("current", "previous", "protected")
 
           class ProtectionError(RuntimeError):
@@ -1054,11 +1054,11 @@ jobs:
                   f.write("protection_verified=true\n")
               print("Release pair protection: PASS",flush=True)
 
-          # SSM dispatch stays disabled until the separately approved activation step.
-          SSM_DISPATCH_ENABLED = False
+          # Dispatch implementation enabled; production job still requires the deployment variable.
+          SSM_DISPATCH_ENABLED = True
           SSM_DOCUMENT = "HobbyStampBackendDeploy"
-          SSM_DOCUMENT_VERSION = "1"
-          SSM_DOCUMENT_SHA256 = "e312b37447d7db34aa89af206c41b6b3e6a2c093df08e3e40d56d84456da5d43"
+          SSM_DOCUMENT_VERSION = "2"
+          SSM_DOCUMENT_SHA256 = "4704bdfae7af02d184b320609d6f3192d771a3bac7d17fbfeefc3cf20cf5e5a9"
           SSM_ENDPOINT = "https://ssm.ap-northeast-2.amazonaws.com"
 
           class DispatchError(RuntimeError):
@@ -1145,7 +1145,7 @@ jobs:
                   # Preserve the validated ID for manual reconciliation even if other evidence fails.
                   print("SSM command ID:", command_id, flush=True)
                   dispatch_check(command.get("DocumentName") == SSM_DOCUMENT
-                                 and command.get("DocumentVersion") in ("1", "")
+                                 and command.get("DocumentVersion") in (SSM_DOCUMENT_VERSION, "")
                                  and command.get("InstanceIds") == [EXPECTED_INSTANCE]
                                  and command.get("Targets", []) == []
                                  and command.get("Parameters") == parameters,
@@ -1598,15 +1598,22 @@ jobs:
               raise SystemExit(1)
           OIDC_PY
 
-      - name: Block incomplete production deployment
+      - name: Require verified production deployment and release protection
         timeout-minutes: 1
+        env:
+          RELEASE_UPLOADED: ${{ steps.uploaded_release.outputs.uploaded }}
+          COMMAND_DISPATCHED: ${{ steps.uploaded_release.outputs.command_dispatched }}
+          DEPLOYMENT_VERIFIED: ${{ steps.uploaded_release.outputs.deployment_verified }}
+          PROTECTION_VERIFIED: ${{ steps.uploaded_release.outputs.protection_verified }}
         run: |
           set -Eeuo pipefail
           set +x
-
-          echo "::error::Production CD implementation is incomplete"
-          echo "PRODUCTION_DISPATCH=BLOCKED"
-          exit 1
+          if [[ "$RELEASE_UPLOADED" != "true" || "$COMMAND_DISPATCHED" != "true" ||
+                "$DEPLOYMENT_VERIFIED" != "true" || "$PROTECTION_VERIFIED" != "true" ]]; then
+            echo "::error::Production deployment or release protection not confirmed; inspect evidence before retry"
+            exit 1
+          fi
+          echo "PRODUCTION_DEPLOYMENT_VERIFIED=PASS"
 
       - name: Record production deploy result
         if: ${{ always() }}

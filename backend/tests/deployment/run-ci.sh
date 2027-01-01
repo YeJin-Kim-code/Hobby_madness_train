@@ -57,6 +57,7 @@ tests=(
     test_manual_rollback_integration.py
     test_release_retention_integration_v2.py
     test_full_deployment_integration.py
+    test_activation_entrypoint.py
     test_static_security_review_v2.py
 )
 

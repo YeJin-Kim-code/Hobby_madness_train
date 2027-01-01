@@ -14,7 +14,7 @@ import fcntl
 import time
 
 P = pathlib.Path
-SOURCE_HASH = "30883ccba5b2e39f7126ef058db33a6aa23fe57d3f112c7d3d917e15098c1a5d"
+SOURCE_HASH = "fe0e9efdf970686a6f665064101972f709aa682e266ec809b78cbbbd845bb702"
 HOME = P("/home/ec2-user")
 NODE = shutil.which("node")
 count = 0
