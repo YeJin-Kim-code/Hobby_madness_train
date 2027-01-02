@@ -252,3 +252,4 @@ app.use(notFoundHandler);
 app.use(errorHandler);
 
 export default app;
+// Day 8: Backend CI/CD end-to-end deployment verification.
